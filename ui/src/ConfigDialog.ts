@@ -1,7 +1,25 @@
 // Config dialog component for lexicon header, fields tree, and custom fields
 
 import { LexiconEntry } from "./LexiconTable";
-import { getFirstElanText, setFirstElanText } from "./elanText";
+import { ElanTextObject, getFirstElanText, setFirstElanText, toElanTextArray } from "./elanText";
+
+type CustomFieldSpec = ElanTextObject & { $: Record<string, string> };
+
+const headerInputs = {
+  configName: "name",
+  configLanguage: "language",
+  configDescription: "description",
+  configAuthor: "author",
+  configVersion: "version",
+  sortOrder: "sort-order",
+};
+
+const initialHeaderValues = new WeakMap<HTMLInputElement | HTMLTextAreaElement, string>();
+const originalFieldRows = new WeakMap<HTMLElement, {
+  spec: CustomFieldSpec;
+  name: string;
+  level: string;
+}>();
 
 type LexiconHeader = {
   name?: any;
@@ -90,25 +108,15 @@ export function show() {
     : lexicon.header;
   if (!header) return;
 
-  ($("configName") as HTMLInputElement).value = getFirstElanText(header.name);
-  ($("configLanguage") as HTMLInputElement).value = getFirstElanText(
-    header.language
-  );
-  ($("configDescription") as HTMLInputElement).value = getFirstElanText(
-    header.description
-  );
-  ($("configAuthor") as HTMLInputElement).value = getFirstElanText(
-    header.author
-  );
-  ($("configVersion") as HTMLInputElement).value = getFirstElanText(
-    header.version
-  );
+  for (const [id, key] of Object.entries(headerInputs)) {
+    const input = $(id) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (!input) continue;
+    input.value = getFirstElanText(header[key]);
+    initialHeaderValues.set(input, input.value);
+  }
 
   renderFieldsTree(header);
   renderCustomFields(header);
-  const sortOrderEl = $("sortOrder") as HTMLInputElement;
-  if (sortOrderEl) sortOrderEl.value = getFirstElanText(header["sort-order"]);
-
   if (dialogEl) dialogEl.classList.remove("hidden");
 }
 
@@ -199,47 +207,33 @@ function createTreeItem(name: string, level: string) {
   return div;
 }
 
+function getCustomFieldSpecs(header: LexiconHeader): CustomFieldSpec[] {
+  return toElanTextArray(header["custom-fields"]?.[0]?.["field-spec"]).filter(
+    (field): field is CustomFieldSpec => !!(field && typeof field === "object" && field.$)
+  );
+}
+
 function renderCustomFields(header: LexiconHeader) {
   if (!customFieldsList) return;
   customFieldsList.innerHTML = "";
-  if (header["custom-fields"] && header["custom-fields"][0]) {
-    const container = header["custom-fields"][0];
-    if (Array.isArray(container["field-spec"])) {
-      container["field-spec"].forEach((field) => {
-        if (field && field.$)
-          customFieldsList!.appendChild(
-            createCustomFieldElement({
-              name: field.$.name || "",
-              level: field.$.level || "entry",
-            })
-          );
-      });
-    } else if (container["field-spec"] && container["field-spec"].$) {
-      const field = container["field-spec"];
-      customFieldsList.appendChild(
-        createCustomFieldElement({
-          name: field.$.name || "",
-          level: field.$.level || "entry",
-        })
-      );
-    }
+  for (const spec of getCustomFieldSpecs(header)) {
+    customFieldsList.appendChild(createCustomFieldElement(spec));
   }
 }
 
-function createCustomFieldElement(field: { name: string; level: string }) {
+function createCustomFieldElement(spec?: CustomFieldSpec) {
   const div = document.createElement("div");
   div.className = "custom-field";
   const nameInput = document.createElement("input");
   nameInput.type = "text";
-  nameInput.value = field.name || "";
+  nameInput.value = spec?.$.name || "";
   nameInput.placeholder = "Field name";
   const levelSelect = document.createElement("select");
-  levelSelect.innerHTML = `
-      <option value="entry" ${field.level === "entry" ? "selected" : ""
-    }>Entry</option>
-      <option value="sense" ${field.level === "sense" ? "selected" : ""
-    }>Sense</option>
-    `;
+  levelSelect.innerHTML = '<option value="entry">Entry</option><option value="sense">Sense</option>';
+  levelSelect.value = spec?.$.level === "sense" ? "sense" : "entry";
+  if (spec) {
+    originalFieldRows.set(div, { spec, name: nameInput.value, level: levelSelect.value });
+  }
   const removeButton = document.createElement("button");
   removeButton.textContent = "Remove";
   removeButton.className = "button danger";
@@ -252,8 +246,38 @@ function createCustomFieldElement(field: { name: string; level: string }) {
 
 function handleAddCustomField() {
   if (!customFieldsList) return;
-  const el = createCustomFieldElement({ name: "", level: "entry" });
-  customFieldsList.appendChild(el);
+  customFieldsList.appendChild(createCustomFieldElement());
+}
+
+function saveCustomFields(header: LexiconHeader): boolean {
+  if (!customFieldsList) return false;
+  const previous = getCustomFieldSpecs(header);
+  const next: CustomFieldSpec[] = [];
+  for (const row of Array.from(customFieldsList.querySelectorAll<HTMLElement>(".custom-field"))) {
+    const name = row.querySelector("input")?.value || "";
+    const level = row.querySelector("select")?.value || "entry";
+    const original = originalFieldRows.get(row);
+    // ELAN field names can contain hyphens after the first character.
+    const fieldName = original && name === original.name
+      ? original.spec.$.name
+      : name.replace(/[^a-zA-Z0-9_-]|^-/g, "_");
+    if (original && fieldName === original.spec.$.name && level === original.level) {
+      next.push(original.spec);
+      continue;
+    }
+    if (!fieldName) continue;
+    const attributes: Record<string, string> = { ...original?.spec.$, name: fieldName };
+    if (!original || level !== original.level) attributes.level = level;
+    next.push({ ...(original?.spec ?? { _: "" }), $: attributes });
+  }
+
+  if (previous.length === next.length && previous.every((spec, index) => spec === next[index])) {
+    return false;
+  }
+  if (!header["custom-fields"]) header["custom-fields"] = [{}];
+  if (!header["custom-fields"][0]) header["custom-fields"][0] = {};
+  header["custom-fields"][0]["field-spec"] = next;
+  return true;
 }
 
 function handleSaveConfig() {
@@ -264,50 +288,15 @@ function handleSaveConfig() {
     : lexicon.header;
   if (!header) return;
 
-  const nameInput = $("configName") as HTMLInputElement;
-  const languageInput = $("configLanguage") as HTMLInputElement;
-  const descriptionInput = $("configDescription") as HTMLInputElement;
-  const authorInput = $("configAuthor") as HTMLInputElement;
-  const versionInput = $("configVersion") as HTMLInputElement;
-  const sortOrderInput = $("sortOrder") as HTMLInputElement;
-  if (nameInput) setFirstElanText(header, "name", nameInput.value);
-  if (languageInput)
-    setFirstElanText(header, "language", languageInput.value);
-  if (descriptionInput)
-    setFirstElanText(header, "description", descriptionInput.value);
-  if (authorInput)
-    setFirstElanText(header, "author", authorInput.value);
-  if (versionInput)
-    setFirstElanText(header, "version", versionInput.value);
-  if (sortOrderInput)
-    setFirstElanText(header, "sort-order", sortOrderInput.value);
-
-  const fieldSpecs: any[] = [];
-  if (customFieldsList) {
-    customFieldsList
-      .querySelectorAll(".custom-field")
-      .forEach((fieldElement) => {
-        const nameInput = fieldElement.querySelector("input");
-        const levelSelect = fieldElement.querySelector("select");
-        let fieldName = nameInput ? nameInput.value : "";
-        fieldName = (fieldName || "").replace(/[^a-zA-Z0-9_]/g, "_");
-        if (fieldName) {
-          fieldSpecs.push({
-            $: {
-              name: fieldName,
-              level: levelSelect ? levelSelect.value : "entry",
-            },
-            _: "",
-          });
-        }
-      });
+  let changed = saveCustomFields(header);
+  for (const [id, key] of Object.entries(headerInputs)) {
+    const input = $(id) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (!input || input.value === initialHeaderValues.get(input)) continue;
+    if (input.value === getFirstElanText(header[key])) continue;
+    setFirstElanText(header, key, input.value);
+    changed = true;
   }
 
-  if (!header["custom-fields"]) header["custom-fields"] = [{}];
-  if (!header["custom-fields"][0]) header["custom-fields"][0] = {};
-  header["custom-fields"][0]["field-spec"] =
-    fieldSpecs.length > 0 ? fieldSpecs : [];
-
-  if (typeof onChange === "function") onChange();
+  if (changed) onChange?.();
   hide();
 }
