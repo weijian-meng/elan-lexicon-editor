@@ -77,6 +77,29 @@ fn save_file_command(file_path: String, content: String) -> Result<bool, String>
 }
 
 #[tauri::command]
+fn save_table_preferences(file_path: String, table: serde_json::Value) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+
+    let path = std::path::Path::new(&file_path).with_file_name(".lexicon-view.json");
+    let mut config = match fs::read_to_string(&path) {
+        Ok(content) => serde_json::from_str(content.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Invalid .lexicon-view.json: {e}"))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(e.to_string()),
+    };
+    let object = config
+        .as_object_mut()
+        .ok_or("Expected a JSON object in .lexicon-view.json")?;
+    object.insert("table".into(), table);
+    let mut output =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(&mut output, &config).map_err(|e| e.to_string())?;
+    output.write_all(b"\n").map_err(|e| e.to_string())?;
+    output.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 fn read_text_file(file_path: String) -> Result<String, String> {
     fs::read_to_string(&file_path).map_err(|e| e.to_string())
 }
@@ -123,10 +146,42 @@ fn main() {
             save_file_dialog_command,
             save_file_command,
             read_text_file,
+            save_table_preferences,
             set_modified,
             diff,
             get_lexicon_from_source
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn applies_table_preferences_without_changing_xml_or_overwriting_invalid_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let xml = directory.path().join("lexicon.xml");
+        let sidecar = directory.path().join(".lexicon-view.json");
+        fs::write(&xml, "<lexicon/>").unwrap();
+        let path = xml.to_str().unwrap();
+        let table = json!({"columns": ["variants"], "expandMultiValue": true});
+        save_table_preferences(path.into(), table.clone()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&sidecar).unwrap()).unwrap(),
+            json!({"table": table})
+        );
+        fs::write(&sidecar, r#"{"parsers":{"example":{}},"other":17}"#).unwrap();
+        save_table_preferences(path.into(), table.clone()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&sidecar).unwrap()).unwrap(),
+            json!({"parsers":{"example":{}}, "other":17, "table":table})
+        );
+        fs::write(&sidecar, "{invalid").unwrap();
+        assert!(save_table_preferences(path.into(), table).is_err());
+        assert_eq!(fs::read_to_string(sidecar).unwrap(), "{invalid");
+        assert_eq!(fs::read_to_string(xml).unwrap(), "<lexicon/>");
+    }
 }

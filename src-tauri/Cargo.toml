@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.3.0-beta.7"
+version = "0.3.0-beta.8"
 description = "Desktop editor for ELAN-compatible XML lexicon files"
 authors = ["Weijian Meng"]
 license = "MIT"
@@ -28,3 +28,5 @@ thiserror = "1.0"
 anyhow = "1.0"
 rfd = "0.15"
 pathdiff = "0.2"
+
+tempfile = "3"

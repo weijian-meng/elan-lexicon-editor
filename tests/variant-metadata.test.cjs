@@ -75,6 +75,7 @@ function harness(entry, parsers = { 'variant-devanagari': desc, 'variant-source'
     row: (index = 0, field = 'variant') => readRow(index, field),
     reload: () => editor.load(entry),
     select: other => editor.load(other),
+    senses: elements.get("sensesContainer"),
     editor,
     alerts,
   };
@@ -279,4 +280,43 @@ test('phonetic attachments and legacy direct fields use the same safe lifecycle'
   assert.equal(entry.field, undefined);
   app.row(0, 'phonetic').remove();
   assert.deepEqual(entry['phonetic-source'], ['']);
+});
+
+
+test('native examples keep translations and references with their own sense and example', () => {
+  const example = {
+    text: { $: { lang: 'ne' }, _: 'original' },
+    translation: { $: { lang: 'en' }, _: 'first' },
+    'source-ref': 'notebook', 'fragment-ref': ['clip1', 'clip2'],
+  };
+  const entry = { sense: [{ example }, {}] };
+  const app = harness(entry, {});
+  const section = i => app.senses.children[i].children[1].children.find(el => el.className === 'example-section');
+  const group = (i, j) => section(i).children[j + 1];
+  const translations = (i, j) => group(i, j).children[2];
+  const addExample = i => section(i).children[0].children[1].onclick();
+  const translationRow = (i, j, k) => translations(i, j).children[1].children[k].children[0];
+  assert.equal(group(0, 0).children[1].children[0].value, 'original');
+  assert.equal(translationRow(0, 0, 0).children[0].value, 'first');
+  group(0, 0).children[1].children[0].input('updated');
+  translationRow(0, 0, 0).children[0].input('revised');
+  translations(0, 0).children[0].children[1].onclick();
+  translationRow(0, 0, 1).children[0].input('second');
+  assert.deepEqual(structuredClone(entry.sense[0].example), [{
+    text: [{ $: { lang: 'ne' }, _: 'updated' }],
+    translation: [{ $: { lang: 'en' }, _: 'revised' }, 'second'],
+    'source-ref': 'notebook', 'fragment-ref': ['clip1', 'clip2'],
+  }]);
+  addExample(0);
+  addExample(1);
+  group(1, 0).children[1].children[0].input('updated');
+  app.reload();
+  assert.equal(group(1, 0).children[1].children[0].value, 'updated');
+  assert.equal(translations(1, 0).children[1].children.length, 0);
+  translationRow(0, 0, 1).children[1].onclick();
+  group(0, 1).children[3].onclick();
+  assert.equal(entry.sense[0].example.length, 1);
+  assert.deepEqual(structuredClone(entry.sense[0].example[0].translation), [{ $: { lang: 'en' }, _: 'revised' }]);
+  group(1, 0).children[3].onclick();
+  assert.equal(entry.sense[1].example, undefined);
 });

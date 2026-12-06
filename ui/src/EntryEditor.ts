@@ -1241,6 +1241,92 @@ function renderCustomEntryFields() {
   applyFieldGroups(container);
 }
 
+function appendNativeExamples(parent: HTMLElement, sense: LexiconSense) {
+  const section = document.createElement("div");
+  section.className = "example-section";
+  parent.appendChild(section);
+
+  function button(label: string, style: "secondary" | "danger", action: () => void) {
+    const control = document.createElement("button");
+    control.type = "button";
+    control.className = `button ${style} small`;
+    control.textContent = label;
+    control.onclick = action;
+    return control;
+  }
+
+  function render() {
+    section.replaceChildren();
+    const examples = toElanTextArray(sense.example);
+    function saveRows() {
+      if (examples.length) sense.example = examples;
+      else delete sense.example;
+      render();
+      markChanged();
+    }
+
+    const header = document.createElement("div");
+    header.className = "section-header";
+    const title = document.createElement("span");
+    title.className = "section-label";
+    title.textContent = "Examples";
+    header.appendChild(title);
+    header.appendChild(button("Add example", "secondary", () => {
+      examples.push({ text: [""] });
+      saveRows();
+    }));
+    section.appendChild(header);
+
+    examples.forEach((stored, index) => {
+      const example = stored && typeof stored === "object" ? stored : { text: [getElanText(stored)] };
+      function changed() {
+        examples[index] = example;
+        sense.example = examples;
+        markChanged();
+      }
+
+      const group = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = `Example ${index + 1}`;
+      group.appendChild(legend);
+      const label = document.createElement("label");
+      label.textContent = "Text";
+      const input = document.createElement("textarea");
+      input.value = getFirstElanText(example.text);
+      input.oninput = () => {
+        setFirstElanText(example, "text", input.value);
+        changed();
+      };
+      label.appendChild(input);
+      group.appendChild(label);
+
+      const translations = toElanTextArray(example.translation);
+      function saveTranslations() {
+        if (translations.length) example.translation = translations;
+        else delete example.translation;
+        changed();
+        render();
+      }
+      appendMultiFieldSection(group, "Translation", "translation", translations,
+        (i, value) => {
+          setElanTextAt(translations, i, value);
+          example.translation = translations;
+          changed();
+        },
+        i => { translations.splice(i, 1); saveTranslations(); },
+        () => { translations.push(""); saveTranslations(); }
+      );
+      group.appendChild(button("Remove example", "danger", () => {
+        examples.splice(index, 1);
+        saveRows();
+      }));
+      section.appendChild(group);
+    });
+  }
+
+  render();
+}
+
 function renderCustomSenseFields(
   sense: LexiconSense,
   senseSection: HTMLElement,
@@ -1286,7 +1372,8 @@ function renderCustomSenseFields(
     input.dataset.fieldName = fieldName;
     input.dataset.senseIndex = String(senseIndex);
 
-    const binding = resolveDeclaredElanField(sense, field.$);
+    const binding = resolveDeclaredElanField(sense, fieldName === "example"
+      ? { name: "field", nameAttr: "example" } : field.$);
     formGroup.dataset.fieldName = binding.name;
     label.textContent = binding.name.replace(/_/g, " ");
     input.dataset.fieldName = binding.fieldName;
@@ -1300,7 +1387,7 @@ function renderCustomSenseFields(
   });
 
   // Add ad-hoc fields on sense not in header
-  const standardFields = ["$", "grammatical-category", "gloss", "definition", "comment", "internal-note"];
+  const standardFields = ["$", "grammatical-category", "gloss", "definition", "example", "comment", "internal-note"];
   Object.keys(sense).forEach((key) => {
     if (standardFields.includes(key)) return;
     if (key === "field") return;
@@ -1585,6 +1672,8 @@ function renderEntryForm() {
       undefined,
       true
     );
+
+    appendNativeExamples(senseBody, sense);
 
     // Comment (XSD: minOccurs=0, maxOccurs=unbounded)
     appendMultiFieldSection(

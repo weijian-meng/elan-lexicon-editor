@@ -44,6 +44,7 @@ function harness(filePath, sidecarPath, sidecarContent) {
       if (name === './EntryEditor') return {
         setViewConfig(value) { config = value; }, clear() {},
       };
+      if (name === './LexiconTable') return { discoverColumns() {}, resetDisplayConfig() {} };
       if (name === './SearchBar') return { reset() {} };
       return {};
     },

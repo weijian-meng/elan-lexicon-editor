@@ -197,7 +197,7 @@ function syncFromCurrentConfig() {
 
   const columnsSet = new Set(
     Array.isArray(config.columns)
-      ? config.columns.map((c: string) => c.toLowerCase())
+      ? config.columns
       : []
   );
   columnCheckboxes.forEach((checkbox, id) => {
