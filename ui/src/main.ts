@@ -20,6 +20,7 @@ import "./assets/diff-styles.css";
 
 // State
 let currentLexicon: any = null;
+let pendingTablePreferences = false;
 let currentFilePath: string | null = null;
 let isModified = false;
 let editRevision = 0;
@@ -267,7 +268,8 @@ function init() {
 
     DisplayOptions.init({
         onApply: () => {
-            renderEntries();
+            pendingTablePreferences = true;
+            if (currentFilePath) void persistTablePreferences(currentFilePath);
         },
     });
 
@@ -351,7 +353,10 @@ function init() {
 
     if (configBtn) configBtn.addEventListener("click", () => ConfigDialog.show());
     if (displayOptionsBtn)
-        displayOptionsBtn.addEventListener("click", () => DisplayOptions.show());
+        displayOptionsBtn.addEventListener("click", () => {
+            LexiconTable.discoverColumns(currentLexicon);
+            DisplayOptions.show();
+        });
     if (addEntryBtn) addEntryBtn.addEventListener("click", handleNewEntry);
     if (removeEntryBtn) removeEntryBtn.addEventListener("click", handleRemoveEntry);
 
@@ -473,6 +478,9 @@ async function handleCreateNewLexicon() {
             language: lang,
         });
         currentFilePath = null;
+        pendingTablePreferences = false;
+        LexiconTable.discoverColumns(currentLexicon);
+        LexiconTable.resetDisplayConfig();
         selectedEntry = null;
         EntryEditor.setViewConfig(null);
         EntryEditor.clear();
@@ -506,6 +514,9 @@ async function handleCloseFile() {
 function performCloseFile() {
     currentLexicon = null;
     currentFilePath = null;
+    pendingTablePreferences = false;
+    LexiconTable.discoverColumns(null);
+    LexiconTable.resetDisplayConfig();
     selectedEntry = null;
     EntryEditor.setViewConfig(null);
     EntryEditor.clear();
@@ -558,6 +569,9 @@ async function handleOpenFile() {
         if (parsed && parsed.lexicon) {
             currentLexicon = parsed.lexicon;
             currentFilePath = filePath;
+            pendingTablePreferences = false;
+            LexiconTable.discoverColumns(currentLexicon);
+            LexiconTable.resetDisplayConfig();
 
             // Try loading sidecar view config from same directory
             try {
@@ -568,6 +582,7 @@ async function handleOpenFile() {
                 const sidecarContent = await invoke<string>("read_text_file", { filePath: sidecarPath });
                 const viewConfig = JSON.parse(sidecarContent.replace(/^\uFEFF/, ''));
                 EntryEditor.setViewConfig(viewConfig);
+                LexiconTable.resetDisplayConfig(viewConfig?.table);
             } catch {
                 EntryEditor.setViewConfig(null);
             }
@@ -608,6 +623,22 @@ function canSaveMetadataDrafts(): boolean {
     return false;
 }
 
+let preferenceWrites = Promise.resolve();
+async function persistTablePreferences(path: string) {
+    const lexicon = currentLexicon;
+    const table = LexiconTable.getDisplayConfig();
+    const write = preferenceWrites.then(() => invoke("save_table_preferences", { filePath: path, table }));
+    preferenceWrites = write.then(() => {}, () => {});
+    try {
+        await write;
+        if (currentLexicon === lexicon && JSON.stringify(table) === JSON.stringify(LexiconTable.getDisplayConfig())) {
+            pendingTablePreferences = false;
+        }
+    } catch (error) {
+        alert("Could not save table preferences: " + error);
+    }
+}
+
 async function handleSaveFile(): Promise<boolean> {
     const lexicon = currentLexicon;
     if (!lexicon || !canSaveMetadataDrafts()) return false;
@@ -637,6 +668,8 @@ async function handleSaveFile(): Promise<boolean> {
             content: xmlString,
         });
 
+        if (currentLexicon !== lexicon) return false;
+        if (pendingTablePreferences) await persistTablePreferences(filePath);
         if (currentLexicon !== lexicon) return false;
         const hasNewerEdits = revision !== editRevision;
         if (!hasNewerEdits) setIsModified(false);

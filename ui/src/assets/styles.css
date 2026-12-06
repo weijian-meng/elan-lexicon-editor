@@ -554,11 +554,11 @@ textarea:focus-visible,
   color: var(--app-text);
 }
 
-.lexicon-table .col-lexical-unit { width: 15%; }
-.lexicon-table .col-variants { width: 15%; }
-.lexicon-table .col-morph-type { width: 20%; }
-.lexicon-table .col-grammatical-category { width: 25%; }
-.lexicon-table .col-gloss { width: 25%; }
+.lexicon-table[data-default-columns] .col-lexical-unit { width: 15%; }
+.lexicon-table[data-default-columns] .col-variants { width: 15%; }
+.lexicon-table[data-default-columns] .col-morph-type { width: 20%; }
+.lexicon-table[data-default-columns] .col-grammatical-category { width: 25%; }
+.lexicon-table[data-default-columns] .col-gloss { width: 25%; }
 
 .entry-form {
   display: flex;
@@ -598,6 +598,18 @@ textarea:focus-visible,
   gap: var(--space-md) var(--space-lg);
 }
 
+.example-section fieldset {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-sm);
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-sm);
+}
+
+.example-section fieldset > button {
+  justify-self: end;
+}
+
 .sense-core-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -609,6 +621,7 @@ textarea:focus-visible,
 .note-section,
 .gloss-section,
 .definition-section,
+.example-section,
 .comment-section,
 .internal-note-section,
 .sense-section,
@@ -624,6 +637,7 @@ textarea:focus-visible,
 .note-section,
 .gloss-section,
 .definition-section,
+.example-section,
 .comment-section,
 .internal-note-section {
   padding: var(--space-md);
@@ -637,6 +651,7 @@ textarea:focus-visible,
 .note-list,
 .gloss-list,
 .definition-list,
+.translation-list,
 .comment-list,
 .internal-note-list,
 .entry-custom-fields,

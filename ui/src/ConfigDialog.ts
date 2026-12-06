@@ -73,8 +73,8 @@ export function init(options: ConfigDialogOptions) {
   addCustomFieldBtn = $("addCustomFieldBtn");
   cancelBtn = $("cancelConfigBtn");
   saveBtn = $("saveConfigBtn");
-  tabs = document.querySelectorAll(".config-tab");
-  sections = document.querySelectorAll(".config-section");
+  tabs = document.querySelectorAll("#configDialog .config-tab");
+  sections = document.querySelectorAll("#configDialog .config-section");
 
   // Tabs
   if (tabs && sections) {

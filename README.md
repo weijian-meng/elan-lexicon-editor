@@ -31,6 +31,8 @@ To mimic a "referenced" lexicon, you need to store the lexicon file elsewhere (e
 Optional field grouping and variant metadata displays are configured by
 `.lexicon-view.json` in the same folder as the lexicon XML file. The app loads
 this file when opening the lexicon; reopen the lexicon after changing it.
+Applying Display Options saves the visible columns and expanded-cell setting in
+the same file under `table`. Lexicons in the same folder share these preferences.
 
 ## Prerequisites
 

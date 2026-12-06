@@ -1,5 +1,6 @@
 // Lexicon Table Module
 
+import { discoverDiffFields } from "./diffFields";
 import { ElanTextValue, getElanText, getElanTextValues } from "./elanText";
 
 export interface LexiconEntry {
@@ -109,6 +110,48 @@ const COLUMN_DEFINITIONS: ColumnDefinition[] = [
 
 const columnMap = new Map(COLUMN_DEFINITIONS.map((def) => [def.id, def]));
 
+export function discoverColumns(lexicon: any) {
+  columnMap.clear();
+  COLUMN_DEFINITIONS.forEach(def => columnMap.set(def.id, def));
+  const fields = discoverDiffFields([lexicon]);
+  for (const key of ["phonetic", "note"]) fields.entry.add(key);
+  for (const key of ["definition", "comment", "internal-note", "example"]) fields.sense.add(key);
+  for (const scope of ["entry", "sense"] as const) {
+    for (const key of fields[scope]) {
+      if (scope === "entry" && ["lexical-unit", "variant", "morph-type"].includes(key)) continue;
+      if (scope === "sense" && ["grammatical-category", "gloss"].includes(key)) continue;
+      if (scope === "sense" && key === "example") {
+        for (const child of ["text", "translation"]) {
+          const id = "sense:example:" + child;
+          columnMap.set(id, { id, label: child === "text" ? "Example text" : "Example translations",
+            getValues: entry => toArray(entry.sense).flatMap(sense =>
+              toArray(sense.example).flatMap(example => getElanTextValues(example?.[child]))) });
+        }
+        continue;
+      }
+      const name = key.match(/^field \[name=(.*)\]$/)?.[1];
+      const id = scope + ":" + key;
+      columnMap.set(id, { id, label: (scope === "entry" ? "Entry · " : "Sense · ") + (name || key),
+        getValues(entry) {
+          const nodes = scope === "entry" ? [entry] : toArray(entry.sense);
+          return nodes.flatMap(node => {
+            if (name) {
+              const named = toArray(node.field).filter(field => field?.$?.name === name);
+              return named.length ? named : getElanTextValues(node[name]);
+            }
+            return getElanTextValues(node[key] ?? node.$?.[key]);
+          });
+        } });
+    }
+  }
+}
+
+export function resetDisplayConfig(config?: Partial<DisplayConfig>) {
+  const columns = sanitizeColumns(config?.columns ?? []);
+  applyDisplayConfig({ columns: columns.length ? columns : DEFAULT_COLUMNS,
+    expandMultiValue: config?.expandMultiValue === true });
+}
+
 let displayConfig: DisplayConfig = {
   columns: DEFAULT_COLUMNS.slice(),
   expandMultiValue: false,
@@ -171,7 +214,13 @@ export function setDisplayConfig(config: Partial<DisplayConfig>) {
     next.expandMultiValue = !!config.expandMultiValue;
   }
 
+  const added = next.columns.find(id => !displayConfig.columns.includes(id));
   applyDisplayConfig(next);
+  if (added) {
+    headerCells.find(cell => cell.dataset.field === added)?.scrollIntoView({
+      block: "nearest", inline: "nearest",
+    });
+  }
 }
 
 function applyDisplayConfig(nextConfig: DisplayConfig) {
@@ -197,7 +246,7 @@ function sanitizeColumns(columns: any): string[] {
 
   const seen = new Set();
   const result: string[] = [];
-  COLUMN_DEFINITIONS.forEach((def) => {
+  columnMap.forEach((def) => {
     if (requested.includes(def.id) && !seen.has(def.id)) {
       result.push(def.id);
       seen.add(def.id);
@@ -215,7 +264,7 @@ export function getDisplayConfig() {
 }
 
 export function getAvailableColumns() {
-  return COLUMN_DEFINITIONS.map((def) => ({
+  return Array.from(columnMap.values()).map((def) => ({
     id: def.id,
     label: def.label,
     defaultSelected: DEFAULT_COLUMNS.includes(def.id),
@@ -225,6 +274,13 @@ export function getAvailableColumns() {
 function renderHeader() {
   if (!headerRowEl) return;
 
+  const table = headerRowEl.closest("table");
+  if (table) {
+    const columns = displayConfig.columns;
+    table.toggleAttribute("data-default-columns",
+      columns.length === DEFAULT_COLUMNS.length && DEFAULT_COLUMNS.every(id => columns.includes(id)));
+    table.style.minWidth = columns.length > DEFAULT_COLUMNS.length ? `${columns.length * 9}rem` : "";
+  }
   headerRowEl.innerHTML = "";
   headerCells = [];
 
@@ -306,7 +362,16 @@ function applySortAndRender() {
         if (!def) return;
         const cell = document.createElement("td");
         if (def.className) cell.classList.add(def.className);
-        cell.textContent = getColumnValue(entry, def.id);
+        const values = cleanValues(getColumnValues(entry, def.id));
+        if (displayConfig.expandMultiValue) {
+          for (const value of values) {
+            const line = document.createElement("div");
+            line.textContent = value;
+            cell.appendChild(line);
+          }
+        } else {
+          cell.textContent = values.join(" | ");
+        }
         row.appendChild(cell);
       });
 
@@ -416,7 +481,7 @@ function buildCustomOrderKey(value: string) {
 
 function getColumnValue(entry: LexiconEntry, field: string) {
   const values = getColumnValues(entry, field);
-  return formatValues(values);
+  return cleanValues(values).join(" | ");
 }
 
 function getColumnValues(entry: LexiconEntry, field: string) {
@@ -432,18 +497,8 @@ function getColumnValues(entry: LexiconEntry, field: string) {
   }
 }
 
-function formatValues(values: any[]) {
-  const sanitized = (Array.isArray(values) ? values : [])
-    .map((val) => getElanText(val).trim())
-    .filter((val) => val.length > 0);
-
-  if (sanitized.length === 0) return "";
-
-  if (displayConfig.expandMultiValue && sanitized.length > 1) {
-    return sanitized.join("\n");
-  }
-
-  return sanitized.length === 1 ? sanitized[0] : sanitized.join(" | ");
+function cleanValues(values: any[]): string[] {
+  return values.map(value => getElanText(value).trim()).filter(Boolean);
 }
 
 function toArray(value: any) {
@@ -454,7 +509,7 @@ function toArray(value: any) {
 
 function normalizeField(field: any) {
   if (!field) return "";
-  return field.toString().toLowerCase();
+  return String(field);
 }
 
 function updateHeaderIndicators() {
