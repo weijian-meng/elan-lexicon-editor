@@ -22,27 +22,27 @@ pub fn diff_lexicons(left: Value, right: Value, options: DiffOptions) -> Result<
     }))
 }
 
+fn index_rows<'a>(
+    rows: Option<&'a Value>,
+    key: fn(&Value) -> String,
+    context: &str,
+) -> Result<HashMap<String, &'a Value>, String> {
+    let mut index = HashMap::new();
+    for row in rows.and_then(Value::as_array).into_iter().flatten() {
+        let id = key(row);
+        if id.is_empty() {
+            return Err(format!("Missing record identity in {context}."));
+        }
+        if index.insert(id.clone(), row).is_some() {
+            return Err(format!("Duplicate record identity {id:?} in {context}."));
+        }
+    }
+    Ok(index)
+}
+
 fn diff_entries_core(left: Value, right: Value, opts: &DiffOptions) -> Result<Value, String> {
-    let left_entries = left
-        .get("entry")
-        .and_then(|entry| entry.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let right_entries = right
-        .get("entry")
-        .and_then(|entry| entry.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let mut left_idx = HashMap::new();
-    for entry in &left_entries {
-        left_idx.insert(entry_id(entry), entry.clone());
-    }
-
-    let mut right_idx = HashMap::new();
-    for entry in &right_entries {
-        right_idx.insert(entry_id(entry), entry.clone());
-    }
+    let left_idx = index_rows(left.get("entry"), entry_id, "entries before")?;
+    let right_idx = index_rows(right.get("entry"), entry_id, "entries after")?;
 
     let left_ids: HashSet<_> = left_idx.keys().cloned().collect();
     let right_ids: HashSet<_> = right_idx.keys().cloned().collect();
@@ -63,7 +63,7 @@ fn diff_entries_core(left: Value, right: Value, opts: &DiffOptions) -> Result<Va
         let right_entry = right_idx.get(&id).unwrap();
 
         let fields = diff_entry_fields(left_entry, right_entry, opts);
-        let senses = diff_entry_senses(left_entry, right_entry, opts);
+        let senses = diff_entry_senses(left_entry, right_entry, opts, &id)?;
 
         if !fields.is_empty()
             || !senses["added"].as_array().unwrap().is_empty()
@@ -112,7 +112,7 @@ fn structural_fields(
                         let count = seen.entry(qualifier.clone()).or_default();
                         *count += 1;
                         format!("{} [{}] [{}]", path, qualifier, count)
-                    } else if items.len() > 1 {
+                    } else if i > 0 {
                         format!("{} [{}]", path, i + 1)
                     } else {
                         path.clone()
@@ -164,6 +164,22 @@ fn structural_fields(
     out
 }
 
+fn field_selected(key: &str, field: &str) -> bool {
+    if key == field
+        || key.starts_with(&format!("{field} ["))
+        || key.starts_with(&format!("{field} /"))
+    {
+        return true;
+    }
+    let name = field
+        .strip_prefix("field [name=")
+        .and_then(|field| field.strip_suffix(']'))
+        .unwrap_or(field);
+    key.strip_prefix("field [name=")
+        .and_then(|key| key.strip_prefix(name))
+        .is_some_and(|suffix| suffix.starts_with(']') || suffix.starts_with(", lang="))
+}
+
 fn diff_fields(left: &Value, right: &Value, selection: &Option<Vec<String>>) -> Vec<Value> {
     let left = structural_fields(left, true);
     let right = structural_fields(right, true);
@@ -172,14 +188,7 @@ fn diff_fields(left: &Value, right: &Value, selection: &Option<Vec<String>>) -> 
         .filter(|key| {
             selection
                 .as_ref()
-                .map(|fields| {
-                    fields.iter().any(|f| {
-                        *key == f
-                            || key.starts_with(&format!("{} [", f))
-                            || key.starts_with(&format!("{} /", f))
-                            || key.starts_with(&format!("field [name={}]", f))
-                    })
-                })
+                .map(|fields| fields.iter().any(|field| field_selected(key, field)))
                 .unwrap_or(true)
         })
         .filter_map(|key| {
@@ -200,27 +209,22 @@ fn diff_entry_fields(left: &Value, right: &Value, opts: &DiffOptions) -> Vec<Val
     diff_fields(left, right, &opts.include_entry_fields)
 }
 
-fn diff_entry_senses(left: &Value, right: &Value, opts: &DiffOptions) -> Value {
-    let left_senses = left
-        .get("sense")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let right_senses = right
-        .get("sense")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let mut left_idx = HashMap::new();
-    for sense in &left_senses {
-        left_idx.insert(sense_id(sense), sense.clone());
-    }
-
-    let mut right_idx = HashMap::new();
-    for sense in &right_senses {
-        right_idx.insert(sense_id(sense), sense.clone());
-    }
+fn diff_entry_senses(
+    left: &Value,
+    right: &Value,
+    opts: &DiffOptions,
+    entry: &str,
+) -> Result<Value, String> {
+    let left_idx = index_rows(
+        left.get("sense"),
+        sense_id,
+        &format!("senses before for entry {entry:?}"),
+    )?;
+    let right_idx = index_rows(
+        right.get("sense"),
+        sense_id,
+        &format!("senses after for entry {entry:?}"),
+    )?;
 
     let left_ids: HashSet<_> = left_idx.keys().cloned().collect();
     let right_ids: HashSet<_> = right_idx.keys().cloned().collect();
@@ -246,14 +250,14 @@ fn diff_entry_senses(left: &Value, right: &Value, opts: &DiffOptions) -> Value {
     }
 
     modified.sort_by_key(|v| v["id"].as_str().unwrap_or_default().to_owned());
-    serde_json::json!({
+    Ok(serde_json::json!({
         "added": added,
         "removed": removed,
         "modified": modified,
         "added_details": added.iter().map(|id| &right_idx[id]).collect::<Vec<_>>(),
         "removed_details": removed.iter().map(|id| &left_idx[id]).collect::<Vec<_>>(),
         "reordered": false
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -311,6 +315,71 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn selected_custom_field_includes_language_qualified_values() {
+        let baseline = json!({"entry": [{"$": {"id": "e"}, "field": [
+            {"$": {"name": "domain", "lang": "en"}, "_": "old"},
+            {"$": {"name": "domain-other", "lang": "en"}, "_": "old"}
+        ]}]});
+        let mut working = baseline.clone();
+        working["entry"][0]["field"][0]["_"] = json!("new");
+        working["entry"][0]["field"][1]["_"] = json!("also changed");
+        let diff = diff_lexicons(
+            baseline,
+            working,
+            DiffOptions {
+                ignore_timestamps: None,
+                include_entry_fields: Some(vec!["field [name=domain]".into()]),
+                include_sense_fields: None,
+            },
+        )
+        .unwrap();
+        let fields = diff["entries"]["modified"][0]["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0]["after"], "new");
+    }
+
+    #[test]
+    fn adding_a_repeated_value_does_not_report_the_first_value_as_replaced() {
+        let baseline = json!({"entry": [{"$": {"id": "e"}, "variant": ["a"]}]});
+        let working = json!({"entry": [{"$": {"id": "e"}, "variant": ["a", "z"]}]});
+        let diff = diff_lexicons(
+            baseline,
+            working,
+            DiffOptions {
+                ignore_timestamps: None,
+                include_entry_fields: None,
+                include_sense_fields: None,
+            },
+        )
+        .unwrap();
+        let fields = diff["entries"]["modified"][0]["fields"].as_array().unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0]["after"], "z");
+        assert!(fields[0]["before"].is_null());
+    }
+
+    #[test]
+    fn ambiguous_entries_and_senses_are_reported() {
+        let entry = json!({"$": {"id": "e"}});
+        let sense = json!({"$": {"id": "s"}});
+        let duplicate_entries = json!({"entry": [entry.clone(), entry]});
+        let valid = json!({"entry": [{"$": {"id": "e"}, "sense": [sense.clone()]}]});
+        let duplicate_senses =
+            json!({"entry": [{"$": {"id": "e"}, "sense": [sense.clone(), sense]}]});
+        let options = || DiffOptions {
+            ignore_timestamps: None,
+            include_entry_fields: None,
+            include_sense_fields: None,
+        };
+        assert!(diff_lexicons(valid.clone(), duplicate_entries, options())
+            .unwrap_err()
+            .contains("Duplicate record identity"));
+        assert!(diff_lexicons(valid, duplicate_senses, options())
+            .unwrap_err()
+            .contains("senses after for entry"));
     }
 
     #[test]

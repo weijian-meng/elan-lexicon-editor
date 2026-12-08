@@ -1,5 +1,7 @@
 // Diff viewer component
 
+import { confirmChange } from "./confirmDelete";
+import { getFirstElanText } from "./elanText";
 import { discoverDiffFields } from "./diffFields";
 import { invoke } from "@tauri-apps/api/core";
 import { LexiconEntry, LexiconSense } from "./LexiconTable";
@@ -9,51 +11,49 @@ type Lexicon = {
   entry?: LexiconEntry[];
 };
 
+type SourceType = "disk" | "head" | "working";
+type Source = { type: "object"; data: { lexicon: Lexicon } }
+  | { type: "disk"; path: string }
+  | { type: "git"; path: string; rev: string };
+type Comparison = {
+  lexicon: Lexicon;
+  path: string | null;
+  revision: number;
+  leftType: SourceType;
+  rightType: SourceType;
+  leftLabel: string;
+  rightLabel: string;
+  options: ReturnType<typeof buildDiffOptions>;
+  baseline?: Lexicon;
+  applying: boolean;
+};
+
 export interface DiffViewerOptions {
   getLexicon: () => Lexicon | null;
   getCurrentFile: () => string | null;
-  onChange: () => void;
+  getRevision: () => number;
+  onChange: (previous: LexiconEntry | undefined, current: LexiconEntry | undefined) => void;
 }
 
-let getLexicon: (() => Lexicon | null) | null = null;
-let getCurrentFile: (() => string | null) | null = null;
-let onChange: (() => void) | null = null;
-let lastPayload: { left: any; right: any } | null = null; // { left, right }
-let includeEntryFields: Set<string> | null = null; // Set<string> or null for default all
-let includeSenseFields: Set<string> | null = null; // Set<string>
-let availableEntryFields: Set<string> | null = null; // Set<string>
-let availableSenseFields: Set<string> | null = null; // Set<string>
+let getLexicon: DiffViewerOptions["getLexicon"];
+let getCurrentFile: DiffViewerOptions["getCurrentFile"];
+let getRevision: DiffViewerOptions["getRevision"];
+let onChange: DiffViewerOptions["onChange"];
+let comparison: Comparison | null = null;
+let generation = 0;
+let includeEntryFields: Set<string> | null = null;
+let includeSenseFields: Set<string> | null = null;
+let availableEntryFields: Set<string> | null = null;
+let availableSenseFields: Set<string> | null = null;
+let pendingFieldAvailability: { entry: Set<string>; sense: Set<string> } | null = null;
+let draftFields: { entry: Set<string>; sense: Set<string> } | null = null;
 
 function $(id: string): HTMLElement | null {
   return document.getElementById(id);
 }
 
-// Window actions
-// We move these to module scope functions but we need to expose them globally for HTML onclick strings 
-// OR we rewrite the HTML generation to not use string onclicks.
-// Refactoring to not use string onclicks is cleaner but validation-heavy.
-// For now, we will expose a global on window temporarily or refactor render code.
-// Let's attach to window to keep it simple with existing render logic, 
-// then we can cleanup later.
-declare global {
-  interface Window {
-    DiffViewer: {
-      actions: {
-        restoreEntry: (entryId: string, leftType: string) => void;
-        deleteEntry: (entryId: string, leftType: string) => void;
-        restoreSense: (entryId: string, senseId: string, leftType: string) => void;
-        deleteSense: (entryId: string, senseId: string, leftType: string) => void;
-      };
-    };
-  }
-}
-
 export function init(options: DiffViewerOptions) {
-  getLexicon = options && options.getLexicon;
-  getCurrentFile = options && options.getCurrentFile;
-  onChange = options && options.onChange;
-
-  const openBtn = $("diffBtn");
+  ({ getLexicon, getCurrentFile, getRevision, onChange } = options);
   const dlg = $("diffDialog");
   const closeBtn = $("diffCloseBtn");
   const runBtn = $("diffRunBtn");
@@ -71,7 +71,6 @@ export function init(options: DiffViewerOptions) {
   const tabs = document.querySelectorAll("#diffFieldsDialog .config-tab");
   // const sections = document.querySelectorAll("#diffFieldsDialog .config-section");
 
-  if (openBtn) openBtn.addEventListener("click", () => show());
   if (closeBtn) closeBtn.addEventListener("click", () => hide());
   if (dlg)
     dlg.addEventListener("click", (e) => {
@@ -81,12 +80,9 @@ export function init(options: DiffViewerOptions) {
     selectFieldsBtn.addEventListener("click", () => openFieldsDialog());
   if (fieldsDlg)
     fieldsDlg.addEventListener("click", (e) => {
-      if (e.target === fieldsDlg) fieldsDlg.classList.add("hidden");
+      if (e.target === fieldsDlg) closeFieldsDialog();
     });
-  if (fieldsCancelBtn)
-    fieldsCancelBtn.addEventListener("click", () =>
-      fieldsDlg!.classList.add("hidden")
-    );
+  fieldsCancelBtn?.addEventListener("click", closeFieldsDialog);
   if (tabs)
     tabs.forEach((tab) =>
       tab.addEventListener("click", () => switchFieldsTab(tab as HTMLElement))
@@ -101,61 +97,90 @@ export function init(options: DiffViewerOptions) {
     fieldsRestoreBtn.addEventListener("click", () => restoreFieldsDefaults());
   if (fieldsSaveBtn)
     fieldsSaveBtn.addEventListener("click", () => saveFieldsSelection());
-  if (runBtn)
-    runBtn.addEventListener("click", async () => {
-      clearResults();
-      try {
-        lastPayload = buildDiffPayload();
-        if (!lastPayload) return;
-        const opts = buildDiffOptions();
-        const diff = await invoke("diff", {
-          left: lastPayload.left,
-          right: lastPayload.right,
-          options: opts,
-        });
-        renderResults(diff);
-      } catch (e: any) {
-        renderError(e && e.message ? e.message : String(e));
-      }
-    });
-
-  // Expose actions
-  window.DiffViewer = {
-    actions: {
-      restoreEntry: applyRestoreEntry,
-      deleteEntry: applyDeleteEntry,
-      restoreSense: applyRestoreSense,
-      deleteSense: applyDeleteSense,
-    },
-  };
+  runBtn?.addEventListener("click", () => void runComparison());
+  for (const id of ["diffLeftSource", "diffRightSource"]) {
+    $(id)?.addEventListener("change", invalidateComparison);
+  }
 }
 
-function buildDiffPayload() {
-  const lexicon = getLexicon ? getLexicon() : null;
-  const path = getCurrentFile ? getCurrentFile() : null;
+function readSourceSelection(id: string) {
+  const select = $(id) as HTMLSelectElement;
+  return { type: select.value as SourceType, label: select.selectedOptions[0].text };
+}
+
+function objectSource(lexicon: Lexicon): Source {
+  return { type: "object", data: { lexicon } };
+}
+
+function makeSource(type: SourceType, lexicon: Lexicon, path: string | null): Source {
+  if (type === "working") return objectSource(lexicon);
+  if (!path) throw new Error("Save or open a lexicon file before comparing with Last Saved or Last Commit.");
+  if (type === "disk") return { type: "disk", path };
+  return { type: "git", path, rev: "HEAD" };
+}
+
+function invalidateComparison() {
+  comparison = null;
+  generation++;
+  clearResults();
+}
+
+function isCurrent(session: Comparison) {
+  return comparison === session && getLexicon() === session.lexicon
+    && getCurrentFile() === session.path && getRevision() === session.revision;
+}
+
+function canRestore(session: Comparison) {
+  return session.rightType === "working" && session.leftType !== "working";
+}
+
+async function runComparison() {
+  invalidateComparison();
+  const lexicon = getLexicon();
   if (!lexicon) {
-    alert("No lexicon loaded");
-    return null;
+    renderError("No lexicon loaded.");
+    return;
   }
-  const leftSel = document.getElementById("diffLeftSource") as HTMLSelectElement;
-  const rightSel = document.getElementById("diffRightSource") as HTMLSelectElement;
-  const leftType = leftSel ? leftSel.value : "disk";
-  const rightType = rightSel ? rightSel.value : "working";
-
-  function makeSource(t: string) {
-    if (t === "working") return { type: "object", data: { lexicon } };
-    if (!path) {
-      alert("No file path. Please save or open a file first.");
-      throw new Error("No file path");
+  const left = readSourceSelection("diffLeftSource");
+  const right = readSourceSelection("diffRightSource");
+  const session: Comparison = {
+    lexicon,
+    path: getCurrentFile(),
+    revision: getRevision(),
+    leftType: left.type,
+    rightType: right.type,
+    leftLabel: left.label,
+    rightLabel: right.label,
+    options: buildDiffOptions(),
+    applying: false,
+  };
+  comparison = session;
+  try {
+    let before = makeSource(left.type, lexicon, session.path);
+    const after = makeSource(right.type, lexicon, session.path);
+    if (canRestore(session)) {
+      // Keep the exact, unnormalized baseline displayed by the comparison.
+      const source = await invoke<{ lexicon: Lexicon }>("get_lexicon_from_source", { source: before });
+      if (comparison !== session) return;
+      if (!isCurrent(session)) throw new Error("The working lexicon changed. Run the comparison again.");
+      session.baseline = source.lexicon;
+      before = objectSource(source.lexicon);
     }
-    if (t === "disk") return { type: "disk", path };
-    if (t === "head") return { type: "git", path, rev: "HEAD" };
-    return { type: "object", data: { lexicon } };
+    await compare(session, before, after);
+  } catch (error) {
+    if (comparison === session) renderError(errorMessage(error));
   }
+}
 
-  const left = makeSource(leftType);
-  const right = makeSource(rightType);
-  return { left, right };
+async function compare(session: Comparison, left: Source, right: Source) {
+  const diff = await invoke("diff", { left, right, options: session.options });
+  if (comparison !== session) return;
+  if (!isCurrent(session)) throw new Error("The working lexicon changed. Run the comparison again.");
+  renderResults(diff, session);
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function buildDiffOptions() {
@@ -165,10 +190,7 @@ function buildDiffOptions() {
   const sense = includeSenseFields
     ? Array.from(includeSenseFields)
     : undefined;
-  // If user explicitly included dateModified, do not ignore timestamps
-  const ignoreTimestamps = !(
-    includeEntryFields && includeEntryFields.has("dateModified")
-  );
+  const ignoreTimestamps = !entry?.some(field => field === "dateCreated" || field === "dateModified");
   return {
     ignore_timestamps: ignoreTimestamps,
     include_entry_fields: entry,
@@ -193,47 +215,50 @@ function switchFieldsTab(tab: HTMLElement) {
 }
 
 async function openFieldsDialog() {
-  const payload = buildDiffPayload();
-  if (!payload) return;
+  const lexicon = getLexicon();
+  if (!lexicon) {
+    renderError("No lexicon loaded.");
+    return;
+  }
   const trigger = $("diffSelectFieldsBtn") as HTMLButtonElement | null;
+  const path = getCurrentFile();
+  const request = generation;
   if (trigger) trigger.disabled = true;
-  let sources: any[];
+  let sources: unknown[];
   try {
-    sources = await Promise.all([payload.left, payload.right].map(source =>
-      source.type === "object" ? Promise.resolve(source.data) :
-        invoke("get_lexicon_from_source", { source })
+    const selections = ["diffLeftSource", "diffRightSource"].map(id =>
+      makeSource(readSourceSelection(id).type, lexicon, path));
+    sources = await Promise.all(selections.map(source =>
+      source.type === "object" ? source.data : invoke("get_lexicon_from_source", { source })
     ));
   } catch (error) {
-    renderError(`Could not discover comparison fields: ${String(error)}`);
+    if (request === generation) renderError(`Could not discover comparison fields: ${errorMessage(error)}`);
     return;
   } finally {
     if (trigger) trigger.disabled = false;
   }
-  const { entry: entryFields, sense: senseFields } = discoverDiffFields(sources);
-  // Preserve exclusions, while selecting newly discovered content by default.
-  const mergeNewFields = (fields: Set<string>, previous: Set<string> | null, selected: Set<string> | null) => {
-    if (!selected) return;
-    fields.forEach(field => {
-      if (!previous?.has(field) && !["dateCreated", "dateModified"].includes(field)) selected.add(field);
-    });
-  };
-  mergeNewFields(entryFields, availableEntryFields, includeEntryFields);
-  mergeNewFields(senseFields, availableSenseFields, includeSenseFields);
-  availableEntryFields = new Set(entryFields);
-  availableSenseFields = new Set(senseFields);
-
-  // Default selections: include everything except ids/timestamps
-  if (!includeEntryFields) {
-    const defaultEntry = new Set(entryFields);
-    defaultEntry.delete("id");
-    defaultEntry.delete("dateCreated");
-    defaultEntry.delete("dateModified");
-    includeEntryFields = defaultEntry;
+  if (request !== generation || getLexicon() !== lexicon || getCurrentFile() !== path) return;
+  const fields = discoverDiffFields(sources);
+  function draft(available: Set<string>, previous: Set<string> | null, selected: Set<string> | null) {
+    const result = new Set(selected);
+    for (const name of available) {
+      if (!previous?.has(name) && name !== "dateCreated" && name !== "dateModified") result.add(name);
+    }
+    return result;
   }
-  if (!includeSenseFields) {
-    const defaultSense = new Set(senseFields);
-    defaultSense.delete("id");
-    includeSenseFields = defaultSense;
+  draftFields = {
+    entry: draft(fields.entry, availableEntryFields, includeEntryFields),
+    sense: draft(fields.sense, availableSenseFields, includeSenseFields),
+  };
+  renderFieldsDialog(fields.entry, fields.sense);
+}
+
+function renderFieldsDialog(entryFields: Set<string>, senseFields: Set<string>) {
+  if (!draftFields) return;
+  const fieldsDialog = $("diffFieldsDialog");
+  if (fieldsDialog) {
+    pendingFieldAvailability = { entry: entryFields, sense: senseFields };
+    fieldsDialog.classList.remove("hidden");
   }
 
   // Render checkboxes
@@ -271,11 +296,8 @@ async function openFieldsDialog() {
   }
   const entryListEl = $("diffEntryFieldsList");
   const senseListEl = $("diffSenseFieldsList");
-  renderList(entryListEl, entryFields, includeEntryFields);
-  renderList(senseListEl, senseFields, includeSenseFields);
-
-  const dlg = $("diffFieldsDialog");
-  if (dlg) dlg.classList.remove("hidden");
+  renderList(entryListEl, entryFields, draftFields.entry);
+  renderList(senseListEl, senseFields, draftFields.sense);
 }
 
 function setAllFieldsChecked(value: boolean) {
@@ -289,8 +311,8 @@ function setAllFieldsChecked(value: boolean) {
       : "diffSenseFieldsList";
   const setRef =
     activeSection.id === "entryFieldsSection"
-      ? includeEntryFields
-      : includeSenseFields;
+      ? draftFields?.entry
+      : draftFields?.sense;
   const container = document.getElementById(listId);
   if (!container || !setRef) return;
   container.querySelectorAll('input[type="checkbox"]').forEach((cb: any) => {
@@ -302,30 +324,30 @@ function setAllFieldsChecked(value: boolean) {
   });
 }
 
+function closeFieldsDialog() {
+  draftFields = null;
+  pendingFieldAvailability = null;
+  $("diffFieldsDialog")?.classList.add("hidden");
+}
+
 function saveFieldsSelection() {
-  const dlg = $("diffFieldsDialog");
-  if (dlg) dlg.classList.add("hidden");
+  if (!draftFields || !pendingFieldAvailability) return;
+  includeEntryFields = draftFields.entry;
+  includeSenseFields = draftFields.sense;
+  availableEntryFields = pendingFieldAvailability.entry;
+  availableSenseFields = pendingFieldAvailability.sense;
+  closeFieldsDialog();
+  invalidateComparison();
 }
 
 function restoreFieldsDefaults() {
-  // Recompute defaults from available sets
-  if (!availableEntryFields || !availableSenseFields) {
-    // If not built yet, open dialog to build from working
-    openFieldsDialog();
-    return;
-  }
-  const defEntry = new Set(availableEntryFields);
-  defEntry.delete("id");
-  defEntry.delete("dateCreated");
-  defEntry.delete("dateModified");
-  includeEntryFields = defEntry;
-
-  const defSense = new Set(availableSenseFields);
-  defSense.delete("id");
-  includeSenseFields = defSense;
-
-  // Re-render lists with defaults applied
-  openFieldsDialog();
+  if (!pendingFieldAvailability) return;
+  const { entry, sense } = pendingFieldAvailability;
+  draftFields = {
+    entry: new Set([...entry].filter(field => field !== "dateCreated" && field !== "dateModified")),
+    sense: new Set(sense),
+  };
+  renderFieldsDialog(entry, sense);
 }
 
 export function show() {
@@ -334,6 +356,8 @@ export function show() {
 }
 
 export function hide() {
+  closeFieldsDialog();
+  invalidateComparison();
   const dlg = $("diffDialog");
   if (dlg) dlg.classList.add("hidden");
 }
@@ -352,15 +376,12 @@ function renderError(msg: string) {
   out.appendChild(div);
 }
 
-function renderResults(diff: any) {
+function renderResults(diff: any, session: Comparison) {
   const out = $("diffResults");
   if (!out) return;
   out.replaceChildren();
   if (!diff?.summary) { out.textContent = "Unable to compute comparison."; return; }
-  const source = (id: string) => document.getElementById(id) as HTMLSelectElement;
-  const left = source("diffLeftSource");
-  const right = source("diffRightSource");
-  const allowed = right.value === "working" && ["disk", "head"].includes(left.value);
+  const allowed = canRestore(session);
   const add = (parent: HTMLElement, tag: string, text: string, cls = "") => {
     const el = document.createElement(tag); el.textContent = text; el.className = cls;
     parent.appendChild(el); return el;
@@ -378,7 +399,7 @@ function renderResults(diff: any) {
   const table = (parent: HTMLElement, changes: any[]) => {
     const t = add(parent, "table", "", "diff-table");
     const head = add(t, "thead", ""); const hr = add(head, "tr", "");
-    ["Field", `Before · ${left.selectedOptions[0].text}`, `After · ${right.selectedOptions[0].text}`]
+    ["Field", `Before · ${session.leftLabel}`, `After · ${session.rightLabel}`]
       .forEach(label => add(hr, "th", label));
     const body = add(t, "tbody", "");
     changes.forEach(c => {
@@ -390,8 +411,11 @@ function renderResults(diff: any) {
   const summary = add(out, "div", "", "diff-summary");
   ["added", "removed", "modified"].forEach(kind =>
     add(summary, "span", `${diff.summary[`entries_${kind}`]} ${kind}`, `diff-stat ${kind}`));
-  add(out, "p", `Changes from ${left.selectedOptions[0].text} → ${right.selectedOptions[0].text}.`);
-  if (!allowed) add(out, "p", "To restore changes, compare Disk or HEAD → Working.", "diff-warning");
+  add(out, "p", `Changes from ${session.leftLabel} → ${session.rightLabel}.`);
+  if (allowed && (session.options.include_entry_fields || session.options.include_sense_fields)) {
+    add(out, "p", "Restore applies to the whole entry or sense, including fields hidden by the filter.", "diff-warning");
+  }
+  if (!allowed) add(out, "p", "To restore changes, compare Last Saved or Last Commit with Working on the right.", "diff-warning");
   if (!Object.values(diff.summary).some(Boolean)) add(out, "p", "No changes in the selected fields.", "diff-empty-state");
   const button = (parent: HTMLElement, label: string, action: () => void) => {
     if (!allowed) return;
@@ -453,7 +477,7 @@ function renderResults(diff: any) {
       const title = add(header, "div", label || "Unnamed entry", "diff-card-title");
       add(title, "small", id, "diff-entry-id");
       button(header, kind === "added" ? "Remove from working" : "Restore entry", () =>
-        kind === "added" ? applyDeleteEntry(id, left.value) : applyRestoreEntry(id, left.value));
+        void applyChange(session, id, undefined, kind === "added"));
       const body = add(card, "div", "", "diff-card-body");
       if (entry) details(body, entry);
       if (kind !== "modified") return;
@@ -466,7 +490,7 @@ function renderResults(diff: any) {
         add(sh, "span", `Sense · ${sk}`);
         add(block, "small", sid, "diff-entry-id");
         button(sh, sk === "added" ? "Remove sense" : "Restore sense", () =>
-          sk === "added" ? applyDeleteSense(id, sid, left.value) : applyRestoreSense(id, sid, left.value));
+          void applyChange(session, id, sid, sk === "added"));
         if (sk === "modified") table(block, sense.changes);
         else details(block, senses[`${sk}_details`]?.[i]);
       }));
@@ -474,149 +498,90 @@ function renderResults(diff: any) {
   });
 }
 
-async function ensureAllowed(leftType: string) {
-  if (lastPayload?.right?.type !== "object") return false;
-  if (leftType !== "disk" && leftType !== "head") return false;
-  if (leftType === "head") {
-    const ok = confirm(
-      "Are you sure? This will overwrite your in-editor state to match the last commit. You still need to Save to write to disk."
-    );
-    if (!ok) return false;
+function entryKey(entry: LexiconEntry) {
+  return entry.$?.id || getFirstElanText(entry["lexical-unit"]);
+}
+
+function senseKey(sense: LexiconSense) {
+  return sense.$?.id || sense.$?.order || "";
+}
+
+function findUnique<T>(rows: T[], keyOf: (row: T) => string, id: string) {
+  const index = rows.findIndex(row => keyOf(row) === id);
+  if (!id || (index >= 0 && rows.findIndex((row, i) => i > index && keyOf(row) === id) >= 0)) {
+    throw new Error("This change cannot be applied because the record has a missing or ambiguous identity.");
   }
-  return true;
+  return index;
 }
 
-function findEntryById(lex: Lexicon | null, id: string) {
-  if (!lex || !Array.isArray(lex.entry)) return { idx: -1, entry: null };
-  const idx = lex.entry.findIndex(
-    (e) => e && e.$ && String(e.$.id) === String(id)
-  );
-  return { idx, entry: idx >= 0 ? lex.entry[idx] : null };
+function applyRow<T>(
+  before: T[], working: T[], keyOf: (row: T) => string, id: string, remove: boolean
+): { previous: T | undefined; current: T | undefined } {
+  const target = findUnique(working, keyOf, id);
+  const source = findUnique(before, keyOf, id);
+  const previous = working[target];
+  if (remove) {
+    if (target < 0 || source >= 0) throw new Error("The added record no longer matches the comparison.");
+    working.splice(target, 1);
+    return { previous, current: undefined };
+  }
+  if (source < 0) throw new Error("The baseline record was not found.");
+  const current = structuredClone(before[source]);
+  if (target >= 0) {
+    working[target] = current;
+  } else {
+    // Restore before the next surviving baseline sibling, or after the last one.
+    const following = new Set(before.slice(source + 1).map(keyOf));
+    const next = working.findIndex(row => following.has(keyOf(row)));
+    working.splice(next < 0 ? working.length : next, 0, current);
+  }
+  return { previous, current };
 }
 
-async function applyRestoreEntry(entryId: string, leftType: string) {
-  if (!(await ensureAllowed(leftType))) return;
-  const payload = lastPayload;
-  if (!payload) return;
+async function applyChange(session: Comparison, entryId: string, senseId: string | undefined, remove: boolean) {
+  const baseline = session.baseline;
+  if (!baseline || session.applying || comparison !== session) return;
+  session.applying = true;
+  let applied = false;
   try {
-    const left = await invoke<any>("get_lexicon_from_source", {
-      source: payload.left,
-    });
-    const leftLex = (left && left.lexicon) || {};
-    const { idx: lidx, entry: lentry } = findEntryById(leftLex, entryId);
-    if (!lentry) {
-      alert("Baseline entry not found");
-      return;
+    if (!isCurrent(session)) throw new Error("The working lexicon changed. Run the comparison again.");
+    const subject = senseId === undefined ? "entry" : "sense";
+    if (!remove && session.leftType === "head" && !await confirmChange(
+      `Restore ${subject} from Last Commit?`,
+      `The whole ${subject} will be restored from the commit used for this comparison.`,
+      "Restore",
+    )) return;
+    if (comparison !== session) return;
+    if (!isCurrent(session)) throw new Error("The working lexicon changed. Run the comparison again.");
+
+    const before = baseline.entry || [];
+    const working = session.lexicon.entry || [];
+    if (senseId === undefined) {
+      const { previous, current } = applyRow(before, working, entryKey, entryId, remove);
+      session.lexicon.entry = working;
+      applied = true;
+      onChange(previous, current);
+    } else {
+      const source = before[findUnique(before, entryKey, entryId)];
+      const target = working[findUnique(working, entryKey, entryId)];
+      if (!source || !target) throw new Error("The sense's parent entry was not found.");
+      const senses = target.sense || [];
+      applyRow(source.sense || [], senses, senseKey, senseId, remove);
+      target.sense = senses;
+      applied = true;
+      onChange(target, target);
     }
-    const rightLex = getLexicon ? getLexicon() : null;
-    if (!rightLex) return;
-    const { idx: ridx } = findEntryById(rightLex, entryId);
-    const clone = JSON.parse(JSON.stringify(lentry));
-    if (!Array.isArray(rightLex.entry)) rightLex.entry = [];
-    if (ridx >= 0) rightLex.entry![ridx] = clone;
-    else rightLex.entry!.push(clone);
-    if (onChange) onChange();
-    // Recompute diff with current field selection
-    payload.right = buildDiffPayload()!.right;
-    const opts = buildDiffOptions();
-    const diff = await invoke("diff", {
-      left: payload.left,
-      right: payload.right,
-      options: opts,
-    });
-    renderResults(diff);
-  } catch (e: any) {
-    renderError(e && e.message ? e.message : String(e));
+    session.revision = getRevision();
+    clearResults();
+    await compare(session, objectSource(baseline), objectSource(session.lexicon));
+  } catch (error) {
+    if (comparison === session) {
+      invalidateComparison();
+      renderError(applied
+        ? `The change was applied, but the comparison could not be refreshed. ${errorMessage(error)}`
+        : errorMessage(error));
+    }
+  } finally {
+    session.applying = false;
   }
-}
-
-async function applyDeleteEntry(entryId: string, leftType: string) {
-  if (!(await ensureAllowed(leftType))) return;
-  const payload = lastPayload;
-  if (!payload) return;
-  const rightLex = getLexicon ? getLexicon() : null;
-  if (!rightLex || !Array.isArray(rightLex.entry)) return;
-  const { idx } = findEntryById(rightLex, entryId);
-  if (idx >= 0) rightLex.entry!.splice(idx, 1);
-  if (onChange) onChange();
-  payload.right = buildDiffPayload()!.right;
-  const opts = buildDiffOptions();
-  const diff = await invoke("diff", {
-    left: payload.left,
-    right: payload.right,
-    options: opts,
-  });
-  renderResults(diff);
-}
-
-async function applyRestoreSense(entryId: string, senseId: string, leftType: string) {
-  if (!(await ensureAllowed(leftType))) return;
-  const payload = lastPayload;
-  if (!payload) return;
-  try {
-    const left = await invoke<any>("get_lexicon_from_source", {
-      source: payload.left,
-    });
-    const leftLex = (left && left.lexicon) || {};
-    const { entry: lentry } = findEntryById(leftLex, entryId);
-    if (!lentry) {
-      alert("Baseline entry not found");
-      return;
-    }
-    const lSense = (lentry.sense || []).find(
-      (s) => s && s.$ && String(s.$.id || s.$.order) === String(senseId)
-    );
-    if (!lSense) {
-      alert("Baseline sense not found");
-      return;
-    }
-    const rightLex = getLexicon ? getLexicon() : null;
-    if (!rightLex) return;
-    const { idx: ridx, entry: rentry } = findEntryById(rightLex, entryId);
-    if (ridx < 0 || !rentry) {
-      alert("Target entry not found");
-      return;
-    }
-    if (!Array.isArray(rentry.sense)) rentry.sense = [];
-    const sidx = rentry.sense.findIndex(
-      (s) => s && s.$ && String(s.$.id || s.$.order) === String(senseId)
-    );
-    const clone = JSON.parse(JSON.stringify(lSense));
-    if (sidx >= 0) rentry.sense[sidx] = clone;
-    else rentry.sense.push(clone);
-    if (onChange) onChange();
-    payload.right = buildDiffPayload()!.right;
-    const opts = buildDiffOptions();
-    const diff = await invoke("diff", {
-      left: payload.left,
-      right: payload.right,
-      options: opts,
-    });
-    renderResults(diff);
-  } catch (e: any) {
-    renderError(e && e.message ? e.message : String(e));
-  }
-}
-
-async function applyDeleteSense(entryId: string, senseId: string, leftType: string) {
-  if (!(await ensureAllowed(leftType))) return;
-  const payload = lastPayload;
-  if (!payload) return;
-  const rightLex = getLexicon ? getLexicon() : null;
-  if (!rightLex) return;
-  const { idx: ridx, entry: rentry } = findEntryById(rightLex, entryId);
-  if (ridx < 0 || !rentry || !Array.isArray(rentry.sense)) return;
-  const sidx = rentry.sense.findIndex(
-    (s) => s && s.$ && String(s.$.id || s.$.order) === String(senseId)
-  );
-  if (sidx >= 0) rentry.sense.splice(sidx, 1);
-  if (onChange) onChange();
-  payload.right = buildDiffPayload()!.right;
-  const opts = buildDiffOptions();
-  const diff = await invoke("diff", {
-    left: payload.left,
-    right: payload.right,
-    options: opts,
-  });
-  renderResults(diff);
 }
