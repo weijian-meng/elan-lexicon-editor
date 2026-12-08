@@ -276,7 +276,16 @@ function init() {
     DiffViewer.init({
         getLexicon: () => currentLexicon,
         getCurrentFile: () => currentFilePath,
-        onChange: handleLexiconChange,
+        getRevision: () => editRevision,
+        onChange: (previous, current) => {
+            if (previous && selectedEntry === previous) {
+                selectedEntry = current || null;
+                if (current) EntryEditor.load(current);
+                else EntryEditor.clear();
+            }
+            handleLexiconChange();
+            renderEntries();
+        },
     });
 
     SearchBar.init({

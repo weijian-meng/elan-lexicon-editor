@@ -77,11 +77,10 @@ checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
 
 [[package]]
 name = "app"
-version = "0.3.0-beta.8"
+version = "0.3.0-beta.9"
 dependencies = [
  "anyhow",
  "log",
- "pathdiff",
  "quick-xml 0.31.0",
  "rfd",
  "serde",
@@ -2633,12 +2632,6 @@ dependencies = [
  "smallvec",
  "windows-link 0.2.1",
 ]
-
-[[package]]
-name = "pathdiff"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 
 [[package]]
 name = "percent-encoding"

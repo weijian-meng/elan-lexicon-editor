@@ -21,6 +21,7 @@ fn normalize_entry(mut entry: Value, ignore_timestamps: bool) -> Value {
     if let Value::Object(ref mut map) = entry {
         if ignore_timestamps {
             if let Some(Value::Object(attrs)) = map.get_mut(ATTR_PREFIX) {
+                attrs.remove("dateCreated");
                 attrs.remove("dateModified");
             }
         }
