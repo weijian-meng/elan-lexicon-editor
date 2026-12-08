@@ -344,8 +344,6 @@ textarea:focus-visible,
   right: 0;
   z-index: 100;
   min-width: 220px;
-  max-height: 280px;
-  overflow-y: auto;
   padding: var(--space-xs);
   border: 1px solid var(--app-border);
   border-radius: var(--radius-md);
@@ -362,7 +360,18 @@ textarea:focus-visible,
   letter-spacing: 0.04em;
 }
 
-.search-field-all,
+.search-fields-actions {
+  display: flex;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm) var(--space-sm);
+  border-bottom: 1px solid var(--app-border);
+}
+
+.search-fields-list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
 .search-fields-list label {
   display: flex;
   align-items: center;
@@ -374,19 +383,10 @@ textarea:focus-visible,
   cursor: pointer;
 }
 
-.search-field-all:hover,
 .search-fields-list label:hover {
   background: var(--app-surface-hover);
 }
 
-.search-field-all {
-  margin-bottom: var(--space-xs);
-  border-bottom: 1px solid var(--app-border);
-  border-radius: 0;
-  font-weight: var(--weight-semibold);
-}
-
-.search-field-all input[type="checkbox"],
 .search-fields-list input[type="checkbox"] {
   width: 16px;
   height: 16px;
@@ -400,11 +400,6 @@ textarea:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.search-fields-list.disabled {
-  opacity: 0.5;
-  pointer-events: none;
 }
 
 .panel-content {
