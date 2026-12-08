@@ -1,7 +1,7 @@
 // Search bar controller: free-text query with optional case-sensitive,
 // whole-word, and regex matching, plus per-field scoping for the entry list filter.
 
-import { getElanTextValues, toElanTextArray } from "./elanText";
+import { getElanText, toElanTextArray } from "./elanText";
 
 export type EntryMatcher = (entry: any) => boolean;
 
@@ -23,7 +23,8 @@ const KNOWN_FIELD_LABELS: Record<string, string> = {
   "grammatical-category": "Grammatical Category",
   gloss: "Gloss",
   definition: "Definition",
-  example: "Example",
+  example: "Example Text",
+  translation: "Translation",
 };
 
 const KNOWN_FIELD_ORDER = Object.keys(KNOWN_FIELD_LABELS);
@@ -34,7 +35,8 @@ let regexToggleEl: HTMLButtonElement | null = null;
 let wordToggleEl: HTMLButtonElement | null = null;
 let fieldsBtnEl: HTMLButtonElement | null = null;
 let popoverEl: HTMLElement | null = null;
-let allFieldsCheckboxEl: HTMLInputElement | null = null;
+let selectAllFieldsEl: HTMLButtonElement | null = null;
+let deselectAllFieldsEl: HTMLButtonElement | null = null;
 let fieldsListEl: HTMLElement | null = null;
 
 let getLexiconFn: (() => any) | null = null;
@@ -69,9 +71,8 @@ export function init(config: SearchBarConfig) {
     "searchFieldsBtn"
   ) as HTMLButtonElement | null;
   popoverEl = document.getElementById("searchFieldsPopover");
-  allFieldsCheckboxEl = document.getElementById(
-    "searchFieldAll"
-  ) as HTMLInputElement | null;
+  selectAllFieldsEl = document.getElementById("searchSelectAllFields") as HTMLButtonElement | null;
+  deselectAllFieldsEl = document.getElementById("searchDeselectAllFields") as HTMLButtonElement | null;
   fieldsListEl = document.getElementById("searchFieldsList");
 
   if (
@@ -81,7 +82,8 @@ export function init(config: SearchBarConfig) {
     !wordToggleEl ||
     !fieldsBtnEl ||
     !popoverEl ||
-    !allFieldsCheckboxEl ||
+    !selectAllFieldsEl ||
+    !deselectAllFieldsEl ||
     !fieldsListEl
   ) {
     console.warn("Search bar markup missing required elements.");
@@ -132,16 +134,8 @@ export function init(config: SearchBarConfig) {
     else closePopover();
   });
 
-  allFieldsCheckboxEl.addEventListener("change", () => {
-    allFields = allFieldsCheckboxEl!.checked;
-    if (!allFields && selectedFields.size === 0) {
-      // Start from "everything selected" so the user can deselect fields.
-      getAvailableFields().forEach((field) => selectedFields.add(field.name));
-    }
-    renderFieldsList();
-    syncFieldsButton();
-    notifyFilterChange();
-  });
+  selectAllFieldsEl.addEventListener("click", () => setAllFields(true));
+  deselectAllFieldsEl.addEventListener("click", () => setAllFields(false));
 
   isInitialized = true;
   syncCaseToggle();
@@ -206,6 +200,7 @@ function openPopover() {
   if (!popoverEl) return;
   renderFieldsList();
   popoverEl.classList.remove("hidden");
+  fieldsBtnEl?.setAttribute("aria-expanded", "true");
   document.addEventListener("mousedown", handleDocumentMouseDown);
   document.addEventListener("keydown", handleDocumentKeydown);
 }
@@ -213,6 +208,7 @@ function openPopover() {
 function closePopover() {
   if (!popoverEl || popoverEl.classList.contains("hidden")) return;
   popoverEl.classList.add("hidden");
+  fieldsBtnEl?.setAttribute("aria-expanded", "false");
   document.removeEventListener("mousedown", handleDocumentMouseDown);
   document.removeEventListener("keydown", handleDocumentKeydown);
 }
@@ -226,17 +222,29 @@ function handleDocumentMouseDown(event: MouseEvent) {
 }
 
 function handleDocumentKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape") closePopover();
+  if (event.key === "Escape") {
+    closePopover();
+    fieldsBtnEl?.focus();
+  }
+}
+
+function setAllFields(checked: boolean) {
+  allFields = checked;
+  selectedFields.clear();
+  renderFieldsList();
+  syncFieldsButton();
+  notifyFilterChange();
 }
 
 function renderFieldsList() {
-  if (!fieldsListEl || !allFieldsCheckboxEl) return;
+  if (!fieldsListEl) return;
 
-  allFieldsCheckboxEl.checked = allFields;
+  const fields = getAvailableFields();
   fieldsListEl.innerHTML = "";
-  fieldsListEl.classList.toggle("disabled", allFields);
+  if (selectAllFieldsEl) selectAllFieldsEl.disabled = fields.length === 0;
+  if (deselectAllFieldsEl) deselectAllFieldsEl.disabled = fields.length === 0;
 
-  getAvailableFields().forEach((field) => {
+  fields.forEach((field) => {
     const label = document.createElement("label");
 
     const checkbox = document.createElement("input");
@@ -244,8 +252,12 @@ function renderFieldsList() {
     checkbox.checked = allFields || selectedFields.has(field.name);
     checkbox.dataset.fieldName = field.name;
     checkbox.addEventListener("change", () => {
+      if (allFields) selectedFields = new Set(fields.map(item => item.name));
       if (checkbox.checked) selectedFields.add(field.name);
       else selectedFields.delete(field.name);
+      allFields = fields.every(item => selectedFields.has(item.name));
+      if (allFields) selectedFields.clear();
+      syncFieldsButton();
       notifyFilterChange();
     });
 
@@ -258,33 +270,37 @@ function renderFieldsList() {
   });
 }
 
-// Uses the same logical names for discovery and matching. ELAN stores custom
-// values as <field name="…">text</field>; "field" is not their search scope.
-// Keep unnamed field values and older direct custom elements searchable too.
-function forEachSearchField(
-  entry: any,
-  visit: (name: string, value: any) => void
-) {
-  if (!entry || typeof entry !== "object") return;
-  [entry, ...toElanTextArray(entry.sense)].forEach((node) => {
+// Walk stored XML elements for both field discovery and value matching.
+// Container elements such as senses group their children. Native example
+// <text> keeps the Example Text scope, and <translation> has its own scope.
+function forEachSearchField(entry: any, visit: (name: string, text: string) => void) {
+  function walkChildren(node: any, parentTag?: string) {
     if (!node || typeof node !== "object") return;
-    Object.keys(node).forEach((key) => {
-      if (key === "$" || key === "sense") return;
-      if (key === "field") {
-        toElanTextArray(node[key]).forEach((field) => {
-          const name = field && typeof field === "object" ? field.$?.name : null;
-          visit(name || key, field);
-        });
-      } else {
-        visit(key, node[key]);
+    for (const [tag, values] of Object.entries(node)) {
+      if (tag === "$" || tag === "_") continue;
+      for (const value of Array.isArray(values) ? values : [values]) {
+        const element = value && typeof value === "object" ? value : null;
+        if (tag === "sense") {
+          walkChildren(element, tag);
+          continue;
+        }
+        const customName = tag === "field" ? element?.$?.name : undefined;
+        const name = typeof customName === "string" && customName
+          ? customName
+          : parentTag === "example" && tag === "text" ? "example" : tag;
+        const text = getElanText(value);
+        if (!element || "_" in element || Object.keys(element).every(key => key === "$")) {
+          visit(name, text);
+        }
+        walkChildren(element, tag);
       }
-    });
-  });
+    }
+  }
+
+  walkChildren(entry);
 }
 
-// Discovers searchable fields from the current lexicon: entry-level and
-// sense-level keys found in the data, plus custom fields declared in the
-// header. Known fields come first in a stable order, extras alphabetically.
+// Include observed text fields and custom field declarations from the header.
 function getAvailableFields(): { name: string; label: string }[] {
   const names = new Set<string>();
   const lexicon = getLexiconFn ? getLexiconFn() : null;
@@ -295,31 +311,28 @@ function getAvailableFields(): { name: string; label: string }[] {
       forEachSearchField(entry, (name) => names.add(name));
     });
 
-    const header = Array.isArray(lexicon.header)
-      ? lexicon.header[0]
-      : lexicon.header;
-    if (header && header["custom-fields"] && header["custom-fields"][0]) {
-      const specs = header["custom-fields"][0]["field-spec"];
-      const arr = Array.isArray(specs) ? specs : specs ? [specs] : [];
-      arr.forEach((spec: any) => {
-        if (spec && spec.$ && spec.$.name) {
-          const name = spec.$.name === "field"
-            ? spec.$.nameAttr || spec.$.name
-            : spec.$.name;
-          names.add(name);
+    for (const header of toElanTextArray(lexicon.header)) {
+      if (!header || typeof header !== "object") continue;
+      for (const group of toElanTextArray(header["custom-fields"])) {
+        if (!group || typeof group !== "object") continue;
+        for (const spec of toElanTextArray(group["field-spec"])) {
+          if (!spec || typeof spec !== "object") continue;
+          const declared = spec.$?.name;
+          const name = declared === "field" ? spec.$?.nameAttr || declared : declared;
+          if (name) names.add(name);
         }
-      });
+      }
     }
   }
 
   const known = KNOWN_FIELD_ORDER.filter((name) => names.has(name));
   const extras = Array.from(names)
-    .filter((name) => !KNOWN_FIELD_LABELS[name])
+    .filter((name) => !Object.hasOwn(KNOWN_FIELD_LABELS, name))
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 
   return known.concat(extras).map((name) => ({
     name,
-    label: KNOWN_FIELD_LABELS[name] || name,
+    label: Object.hasOwn(KNOWN_FIELD_LABELS, name) ? KNOWN_FIELD_LABELS[name] : name,
   }));
 }
 
@@ -362,8 +375,9 @@ function getSearchTextValues(entry: any, fields: Set<string> | null): string[] {
   const values: string[] = [];
   forEachSearchField(entry, (name, value) => {
     if (fields && !fields.has(name)) return;
-    values.push(...getElanTextValues(value));
+    const text = value.trim();
+    if (text) values.push(text);
   });
 
-  return values.map((text) => text.trim()).filter(Boolean);
+  return values;
 }

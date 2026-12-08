@@ -36,7 +36,8 @@ function element() {
 function harness(lexicon) {
   const elements = Object.fromEntries([
     'searchInput', 'searchCaseToggle', 'searchRegexToggle', 'searchWordToggle',
-    'searchFieldsBtn', 'searchFieldsPopover', 'searchFieldAll', 'searchFieldsList',
+    'searchFieldsBtn', 'searchFieldsPopover', 'searchFieldsList',
+    'searchSelectAllFields', 'searchDeselectAllFields',
   ].map(id => [id, element()]));
   const context = {
     exports: {}, require: () => textApi.exports,
@@ -52,8 +53,7 @@ function harness(lexicon) {
   elements.searchFieldsBtn.fire('click');
   const checkboxes = () => elements.searchFieldsList.children.map(label => label.children[0]);
   function toggle(name, checked) {
-    const checkbox = name === null ? elements.searchFieldAll
-      : checkboxes().find(input => input.dataset.fieldName === name);
+    const checkbox = checkboxes().find(input => input.dataset.fieldName === name);
     assert.ok(checkbox, `Missing field checkbox: ${name}`);
     checkbox.checked = checked;
     checkbox.fire('change');
@@ -61,9 +61,12 @@ function harness(lexicon) {
   return {
     elements, toggle,
     fields: () => checkboxes().map(input => input.dataset.fieldName),
+    checkedFields: () => checkboxes().filter(input => input.checked).map(input => input.dataset.fieldName),
+    selectAll() { elements.searchSelectAllFields.fire('click'); },
+    deselectAll() { elements.searchDeselectAllFields.fire('click'); },
     select(...names) {
-      toggle(null, false);
-      for (const checkbox of checkboxes()) toggle(checkbox.dataset.fieldName, names.includes(checkbox.dataset.fieldName));
+      elements.searchDeselectAllFields.fire('click');
+      for (const name of names) toggle(name, true);
     },
     search(query) { elements.searchInput.value = query; elements.searchInput.fire('input'); },
     matches: entry => matcher === null || matcher(entry),
@@ -115,7 +118,6 @@ test('custom fields search independently across entry and sense values', () => {
 test('unchecking one custom field excludes only that field', () => {
   const entry = { field: [named('language', 'selected value'), named('source', 'excluded value')] };
   const app = harness({ entry: [entry] });
-  app.toggle(null, false);
   app.toggle('source', false);
   app.search('selected value');
   assert.equal(app.matches(entry), true);
@@ -181,4 +183,75 @@ test('unnamed field text remains searchable without selecting named fields', () 
   assert.equal(app.matches(entry), true);
   app.search('sibling text');
   assert.equal(app.matches(entry), false);
+});
+
+test('native example text and repeated translations are searchable in separate scopes', () => {
+  const entry = {
+    'lexical-unit': ['headword'],
+    sense: [{
+      gloss: ['sense-gloss'],
+      example: [
+        {
+          $: { id: 'example-id' },
+          text: { $: { lang: 'grv' }, _: 'original example sentence' },
+          translation: [
+            { $: { lang: 'en' }, _: 'first translated sentence' },
+            { $: { lang: 'ne' }, _: 'दोस्रो वाक्य' },
+          ],
+        },
+        { text: ['another example'], translation: 'another translation' },
+      ],
+    }, { example: 'legacy plain example' }],
+  };
+  const app = harness({ entry: [entry] });
+  assert.deepEqual(app.fields(), ['lexical-unit', 'gloss', 'example', 'translation']);
+  for (const query of ['original example', 'first translated', 'दोस्रो वाक्य', 'another translation']) {
+    app.search(query);
+    assert.equal(app.matches(entry), true, query);
+  }
+  app.search('example-id');
+  assert.equal(app.matches(entry), false);
+
+  app.select('translation');
+  app.search('दोस्रो वाक्य');
+  assert.equal(app.matches(entry), true);
+  app.search('original example');
+  assert.equal(app.matches(entry), false);
+
+  app.select('example');
+  app.search('legacy plain example');
+  assert.equal(app.matches(entry), true);
+  app.search('first translated');
+  assert.equal(app.matches(entry), false);
+});
+
+test('nested text fields and named custom children are discovered without exposing containers', () => {
+  const entry = {
+    sense: [{ extension: { container: [{ field: named('dialect', 'nested value'), comment: ['nested comment'] }] } }],
+  };
+  const app = harness({ entry: [entry] });
+  assert.deepEqual(app.fields(), ['comment', 'dialect']);
+  app.select('dialect');
+  app.search('nested value');
+  assert.equal(app.matches(entry), true);
+  app.search('nested comment');
+  assert.equal(app.matches(entry), false);
+});
+
+test('select all and deselect all update the active filter and leave individual fields editable', () => {
+  const entry = { 'lexical-unit': ['headword'], sense: { example: { text: 'original', translation: ['translated'] } } };
+  const app = harness({ entry: [entry] });
+  app.search('translated');
+  assert.equal(app.matches(entry), true);
+  app.deselectAll();
+  assert.deepEqual(app.checkedFields(), []);
+  assert.equal(app.matches(entry), false);
+  app.toggle('translation', true);
+  assert.equal(app.matches(entry), true);
+  app.selectAll();
+  assert.deepEqual(app.checkedFields(), app.fields());
+  app.toggle('translation', false);
+  assert.equal(app.matches(entry), false);
+  app.toggle('translation', true);
+  assert.equal(app.matches(entry), true);
 });

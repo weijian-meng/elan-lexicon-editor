@@ -39,13 +39,14 @@
                             <button class="search-toggle" id="searchWordToggle" type="button"
                                 title="Match whole word" aria-pressed="false">W</button>
                             <button class="search-toggle" id="searchFieldsBtn" type="button"
-                                title="Choose fields to search" aria-pressed="false">Fields</button>
+                                title="Choose fields to search" aria-pressed="false" aria-expanded="false"
+                                aria-controls="searchFieldsPopover">Fields</button>
                             <div id="searchFieldsPopover" class="search-popover hidden">
                                 <div class="search-popover-title">Search in fields</div>
-                                <label class="search-field-all">
-                                    <input type="checkbox" id="searchFieldAll" checked />
-                                    <span>All fields</span>
-                                </label>
+                                <div class="search-fields-actions">
+                                    <button class="search-toggle" id="searchSelectAllFields" type="button">Select all</button>
+                                    <button class="search-toggle" id="searchDeselectAllFields" type="button">Deselect all</button>
+                                </div>
                                 <div id="searchFieldsList" class="search-fields-list"></div>
                             </div>
                         </div>
