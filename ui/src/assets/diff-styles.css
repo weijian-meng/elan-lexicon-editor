@@ -130,8 +130,9 @@
 
 .diff-card-title {
   color: var(--app-text);
-  font-size: var(--text-md);
+  font-size: calc(var(--text-md) * var(--lexicon-text-scale));
   font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
 }
 
 .diff-card-actions,
@@ -165,6 +166,10 @@
   color: var(--app-text-muted);
   background: var(--app-surface);
   font-weight: var(--weight-semibold);
+}
+
+.diff-table td {
+  font-size: calc(var(--text-sm) * var(--lexicon-text-scale));
 }
 
 .diff-val-old {
@@ -244,7 +249,7 @@
   color: var(--app-warning-text);
 }
 
-.diff-entry-id { display: block; margin-top: 4px; color: var(--app-text-muted); font-size: var(--text-xs); font-weight: normal; overflow-wrap: anywhere; }
+.diff-entry-id { display: block; margin-top: 4px; color: var(--app-text-muted); font-size: calc(var(--text-xs) * var(--lexicon-text-scale)); font-weight: normal; overflow-wrap: anywhere; }
 .diff-entry-detail { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-table { table-layout: fixed; }
 .diff-table td { width: 40%; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -252,5 +257,5 @@
 
 .diff-detail-row { display: grid; grid-template-columns: minmax(100px, 25%) minmax(0, 1fr); gap: var(--space-md); padding: var(--space-xs) 0; }
 .diff-detail-label { color: var(--app-text-muted); }
-.diff-detail-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-detail-value { font-size: calc(1em * var(--lexicon-text-scale)); white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-sense-block details { margin-top: var(--space-sm); color: var(--app-text-muted); font-size: var(--text-xs); }

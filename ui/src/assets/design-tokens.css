@@ -74,6 +74,7 @@
   --text-md: 1rem;
   --text-lg: 1.15rem;
   --text-xl: 1.25rem;
+  --lexicon-text-scale: 1;
 
   --leading-tight: 1.3;
   --leading-normal: 1.5;
