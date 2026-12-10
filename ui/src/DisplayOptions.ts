@@ -2,10 +2,9 @@
 
 import * as LexiconTable from "./LexiconTable";
 
-// We define a partial type in case we need to reference LexiconTable more generally
-// but direct import is better if we can rely on it.
-// However, the original code used window.LexiconTable.
-// We'll update the logic to accept a reference or use the imported module.
+const TEXT_SIZE_KEY = "lexiconTextSize";
+const DEFAULT_TEXT_SIZE = "100";
+let textSize = DEFAULT_TEXT_SIZE;
 
 export interface DisplayOptionsConfig {
   onApply?: (config: { columns: string[]; expandMultiValue: boolean }) => void;
@@ -15,6 +14,7 @@ let dialogEl: HTMLElement | null = null;
 let columnsListEl: HTMLElement | null = null;
 let errorEl: HTMLElement | null = null;
 let expandToggleEl: HTMLInputElement | null = null;
+let textSizeEl: HTMLSelectElement | null = null;
 let cancelBtn: HTMLElement | null = null;
 let applyBtn: HTMLElement | null = null;
 let restoreBtn: HTMLElement | null = null;
@@ -35,6 +35,7 @@ export function init(options?: DisplayOptionsConfig) {
   expandToggleEl = document.getElementById(
     "displayExpandToggle"
   ) as HTMLInputElement;
+  textSizeEl = document.querySelector<HTMLSelectElement>("#displayTextSize");
   cancelBtn = document.getElementById("displayOptionsCancelBtn");
   applyBtn = document.getElementById("displayOptionsApplyBtn");
   restoreBtn = document.getElementById("displayOptionsRestoreBtn");
@@ -43,6 +44,7 @@ export function init(options?: DisplayOptionsConfig) {
     !dialogEl ||
     !columnsListEl ||
     !expandToggleEl ||
+    !textSizeEl ||
     !cancelBtn ||
     !applyBtn ||
     !restoreBtn
@@ -53,6 +55,15 @@ export function init(options?: DisplayOptionsConfig) {
 
   onApplyCallback =
     options && typeof options.onApply === "function" ? options.onApply : null;
+
+  try {
+    const savedSize = localStorage.getItem(TEXT_SIZE_KEY);
+    if (savedSize && Array.from(textSizeEl.options).some(option => option.value === savedSize)) {
+      applyTextSize(savedSize);
+    }
+  } catch {
+    // The setting can still be changed for this session if storage is unavailable.
+  }
 
   tabButtons = Array.from(dialogEl.querySelectorAll(".config-tab")) as HTMLElement[];
   tabSections = new Map();
@@ -81,6 +92,7 @@ export function show() {
 
   renderColumns();
   syncFromCurrentConfig();
+  if (textSizeEl) textSizeEl.value = textSize;
   activateTab("displayColumns");
   if (errorEl) errorEl.style.display = "none";
 
@@ -107,6 +119,11 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+function applyTextSize(size: string) {
+  textSize = size;
+  document.documentElement.style.setProperty("--lexicon-text-scale", String(Number(size) / 100));
+}
+
 function handleApply() {
   const selectedColumns = getSelectedColumns();
   if (selectedColumns.length === 0) {
@@ -117,22 +134,34 @@ function handleApply() {
   if (errorEl) errorEl.style.display = "none";
 
   const expand = !!(expandToggleEl && expandToggleEl.checked);
+  const nextTextSize = textSizeEl?.value || DEFAULT_TEXT_SIZE;
+  if (nextTextSize !== textSize) {
+    applyTextSize(nextTextSize);
+    try {
+      if (nextTextSize === DEFAULT_TEXT_SIZE) localStorage.removeItem(TEXT_SIZE_KEY);
+      else localStorage.setItem(TEXT_SIZE_KEY, nextTextSize);
+    } catch (error) {
+      console.warn("Could not save lexicon text size.", error);
+    }
+  }
 
-  if (LexiconTable && typeof LexiconTable.setDisplayConfig === "function") {
+  const current = LexiconTable.getDisplayConfig();
+  if (expand !== current.expandMultiValue ||
+      selectedColumns.length !== current.columns.length ||
+      selectedColumns.some((column, index) => column !== current.columns[index])) {
     LexiconTable.setDisplayConfig({
       columns: selectedColumns,
       expandMultiValue: expand,
     });
-  }
-
-  if (typeof onApplyCallback === "function") {
-    onApplyCallback({ columns: selectedColumns, expandMultiValue: expand });
+    onApplyCallback?.({ columns: selectedColumns, expandMultiValue: expand });
   }
 
   hide();
 }
 
 function handleRestoreDefaults() {
+  if (textSizeEl) textSizeEl.value = DEFAULT_TEXT_SIZE;
+
   const available = getAvailableColumns();
   if (available.length === 0) return;
 
