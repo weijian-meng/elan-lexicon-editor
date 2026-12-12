@@ -36,7 +36,7 @@
   }
   & .sense-header { justify-content: start; }
   & .sense-actions { margin-left: auto; }
-  & :is(#entryToggle, .sense-header, button.outline-caption)::before {
+  & [aria-expanded]::before {
     content: "";
     width: 6px;
     height: 6px;
