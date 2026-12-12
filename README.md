@@ -93,6 +93,46 @@ cargo test -p app   # Runs Rust tests (XML utilities, etc.)
 - `src-tauri/src/lexicon/` — internal lexicon core boundary for XML parse/build, normalization, diffing, and lightweight validation
 - `src-tauri/src/source.rs` — app-local disk/git/working-object lexicon source resolution
 
+## Change notes
+
+Run these commands from the repository root. They read committed Git history and
+print Markdown. No separate changelog file needs updating.
+
+```sh
+# All unreleased work since the latest version tag, including development changes
+npm run notes
+
+# Changes between any two commits or tags, excluding the first and including the second
+npm run notes -- v0.3.0-beta.10 v0.3.0-beta.11
+
+# Preview the release body for HEAD, even when HEAD is already tagged
+npm run notes -- --release
+```
+
+Write a short [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/)
+subject describing the effect on users. Use `feat:` for additions, `fix:` for
+fixes, and `!` or a `BREAKING CHANGE:` footer for incompatible changes. An
+optional scope identifies the affected area. For example, a single commit
+with two user-visible changes could read
+
+```text
+feat(editor): restore deleted entries from the table
+
+Release-note: fix: Clear the unsaved marker when edits cancel out.
+```
+
+The subject is included automatically. Each optional `Release-note:` line adds
+one more item. Keep these lines in the final commit message when squash merging.
+Older plain-language subjects still appear. Merge commits are skipped.
+Development commits (`build`, `chore`, `ci`, `docs`, `refactor`, `style`, `test`)
+appear in previews but are omitted from releases unless marked as breaking.
+
+GitHub Actions shows a **Change notes** run summary for each branch push and
+pull request. Pushes cover all unreleased commits, while pull requests cover
+only commits unique to that PR. Pushing a version tag includes the generated
+notes in the existing GitHub prerelease. The baseline is the closest
+`v<number>...` tag on the first-parent history, including beta tags.
+
 ## CI
 
 - Workflow: `.github/workflows/build-binaries.yml`
