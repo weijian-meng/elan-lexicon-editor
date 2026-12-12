@@ -1,6 +1,6 @@
 // Main application controller
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import * as LexiconTable from "./LexiconTable";
 import * as EntryEditor from "./EntryEditor";
@@ -24,6 +24,14 @@ let currentLexicon: any = null;
 let pendingTablePreferences = false;
 let currentFilePath: string | null = null;
 let isModified = false;
+// The revision guards asynchronous work. Only differences from the saved document
+// should mark the file modified, even when multiple actions cancel each other out.
+type DocumentSnapshot = { header: string | undefined; entries: string[] };
+let savedDocument: DocumentSnapshot | null = null;
+const entryPositions = new Map<LexiconEntry, number>();
+const differingEntries = new Set<LexiconEntry>();
+type Deletion = { entry: LexiconEntry; index: number; revision: number };
+let deletions: Deletion[] = [];
 let editRevision = 0;
 let selectedEntry: LexiconEntry | null = null;
 // Active entry-list filter from the search bar (null = show all entries)
@@ -42,6 +50,7 @@ const actionRefs: {
     displayOptionsBtn?: HTMLButtonElement | null;
     addEntryBtn?: HTMLButtonElement | null;
     removeEntryBtn?: HTMLButtonElement | null;
+    undoDeleteBtn?: HTMLButtonElement | null;
     emptySelectionText?: HTMLElement | null;
     statusFilePath?: HTMLElement | null;
     statusRecordCount?: HTMLElement | null;
@@ -224,6 +233,12 @@ function updateActionAvailability() {
     if (actionRefs.addEntryBtn) actionRefs.addEntryBtn.disabled = !hasLexicon;
     if (actionRefs.removeEntryBtn)
         actionRefs.removeEntryBtn.disabled = !hasLexicon || !hasSelection;
+    if (actionRefs.undoDeleteBtn) {
+        const last = deletions[deletions.length - 1];
+        actionRefs.undoDeleteBtn.classList.toggle("hidden", !last);
+        const name = last && firstText(last.entry["lexical-unit"]);
+        actionRefs.undoDeleteBtn.title = name ? `Restore “${name}”` : "Restore the last deleted entry";
+    }
     SearchBar.setEnabled(hasLexicon);
 
     if (actionRefs.emptySelectionText) {
@@ -259,7 +274,7 @@ function init() {
 
     EntryEditor.init({
         getLexicon: () => currentLexicon,
-        onChange: handleLexiconChange,
+        onChange: () => notifyChange(selectedEntry),
     });
 
     ConfigDialog.init({
@@ -278,15 +293,7 @@ function init() {
         getLexicon: () => currentLexicon,
         getCurrentFile: () => currentFilePath,
         getRevision: () => editRevision,
-        onChange: (previous, current) => {
-            if (previous && selectedEntry === previous) {
-                selectedEntry = current || null;
-                if (current) EntryEditor.load(current);
-                else EntryEditor.clear();
-            }
-            handleLexiconChange();
-            renderEntries();
-        },
+        onChange: handleReviewChange,
     });
 
     SearchBar.init({
@@ -315,6 +322,8 @@ function init() {
     actionRefs.displayOptionsBtn = displayOptionsBtn;
     actionRefs.addEntryBtn = addEntryBtn;
     actionRefs.removeEntryBtn = removeEntryBtn;
+    actionRefs.undoDeleteBtn = document.getElementById("undoDeleteBtn") as HTMLButtonElement | null;
+    actionRefs.undoDeleteBtn?.addEventListener("click", undoDelete);
     actionRefs.emptySelectionText = document.getElementById("emptySelectionText");
 
     actionRefs.statusFilePath = document.getElementById("statusFilePath");
@@ -324,40 +333,13 @@ function init() {
     const createNewLexiconBtn = document.getElementById("createNewLexiconBtn");
     const cancelNewLexiconBtn = document.getElementById("cancelNewLexiconBtn");
 
-    // Close Modal Listeners
-    const closeConfirmModal = document.getElementById("closeConfirmModal");
-    const closeConfirmCancel = document.getElementById("closeConfirmCancel");
-    const closeConfirmDontSave = document.getElementById("closeConfirmDontSave");
-    const closeConfirmSave = document.getElementById("closeConfirmSave");
-
-    if (closeConfirmCancel) {
-        closeConfirmCancel.addEventListener("click", () => {
-            if (closeConfirmModal) closeConfirmModal.style.display = "none";
-        });
-    }
-
-    if (closeConfirmDontSave) {
-        closeConfirmDontSave.addEventListener("click", () => {
-            if (closeConfirmModal) closeConfirmModal.style.display = "none";
-            performCloseFile();
-        });
-    }
-
-    if (closeConfirmSave) {
-        closeConfirmSave.addEventListener("click", async () => {
-            if (closeConfirmModal) closeConfirmModal.style.display = "none";
-            const saved = await handleSaveFile();
-            if (saved && !isModified) {
-                performCloseFile();
-            }
-        });
-    }
+    if (isTauri()) initWindowClose();
     if (newLexiconBtn) newLexiconBtn.addEventListener("click", handleNewLexicon);
     if (createNewLexiconBtn) createNewLexiconBtn.addEventListener("click", handleCreateNewLexicon);
     if (cancelNewLexiconBtn) cancelNewLexiconBtn.addEventListener("click", handleCancelNewLexicon);
 
     if (openBtn) openBtn.addEventListener("click", handleOpenFile);
-    if (closeBtn) closeBtn.addEventListener("click", handleCloseFile);
+    if (closeBtn) closeBtn.addEventListener("click", () => void requestClose("file"));
     if (saveBtn) saveBtn.addEventListener("click", () => handleSaveFile());
     if (diffBtn) diffBtn.addEventListener("click", () => DiffViewer.show());
 
@@ -396,20 +378,80 @@ function handleEntrySelect(entry: LexiconEntry) {
     updateActionAvailability();
 }
 
-function handleLexiconChange() {
-    console.log("handleLexiconChange called");
-    // alert("DEBUG: Lexicon Changed!"); // Uncomment if needed, but let's try indicator first
-    editRevision++;
-    setIsModified(true);
-    scheduleRenderEntries();
-
-    updateActionAvailability();
+function handleReviewChange(previous: LexiconEntry | undefined, current: LexiconEntry | undefined) {
+    if (previous) EntryEditor.forgetEntry(previous);
+    if (!previous && current) {
+        // Review Changes may have already restored this deletion.
+        const id = current.$?.id;
+        const index = deletions.findIndex(({ entry }) => id
+            ? entry.$?.id === id
+            : !entry.$?.id && firstText(entry["lexical-unit"]) === firstText(current["lexical-unit"]));
+        if (index >= 0) EntryEditor.forgetEntry(deletions.splice(index, 1)[0].entry);
+    }
+    if (previous && selectedEntry === previous) {
+        selectedEntry = current || null;
+        if (current) EntryEditor.load(current);
+        else EntryEditor.clear();
+    }
+    handleLexiconChange();
+    renderEntries();
 }
 
-// Editor fields fire handleLexiconChange on every keystroke, and rebuilding
-// the full table DOM per keystroke is expensive for large lexicons. Coalesce
-// re-renders: the table updates shortly after typing pauses. renderEntries
-// reads current state when it runs, so a pending render is always consistent.
+function snapshotDocument(): DocumentSnapshot {
+    return {
+        header: JSON.stringify(currentLexicon.header),
+        entries: currentLexicon.entry.map((entry: LexiconEntry) => JSON.stringify(entry)),
+    };
+}
+
+function resetDocumentState(saved: DocumentSnapshot | null) {
+    deletions = [];
+    savedDocument = saved;
+    entryPositions.clear();
+    differingEntries.clear();
+    if (saved) currentLexicon.entry.forEach((entry: LexiconEntry, i: number) => entryPositions.set(entry, i));
+}
+
+function checkEntry(entry: LexiconEntry, index: number) {
+    if (EntryEditor.hasMetadataDraft(entry) || JSON.stringify(entry) !== savedDocument!.entries[index]) {
+        differingEntries.add(entry);
+    } else {
+        differingEntries.delete(entry);
+    }
+}
+
+function hasDocumentChanges(edited: LexiconEntry | null = null) {
+    if (!savedDocument) return !!currentLexicon;
+    const entries: LexiconEntry[] = currentLexicon.entry;
+    if (entries.length !== savedDocument.entries.length) return true;
+
+    // Typing only compares the active entry. Rebuild positions after a table
+    // operation or review restore, which may replace objects or change order.
+    const index = edited && entryPositions.get(edited);
+    if (edited && index != null && entries[index] === edited) {
+        checkEntry(edited, index);
+    } else {
+        entryPositions.clear();
+        differingEntries.clear();
+        entries.forEach((entry, i) => {
+            entryPositions.set(entry, i);
+            checkEntry(entry, i);
+        });
+    }
+    return differingEntries.size > 0 || JSON.stringify(currentLexicon.header) !== savedDocument.header;
+}
+
+function handleLexiconChange() {
+    notifyChange(null);
+}
+
+function notifyChange(edited: LexiconEntry | null) {
+    editRevision++;
+    setIsModified(hasDocumentChanges(edited));
+    scheduleRenderEntries();
+}
+
+// Coalesce table renders while typing.
 let renderEntriesTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleRenderEntries() {
@@ -494,6 +536,8 @@ async function handleCreateNewLexicon() {
         selectedEntry = null;
         EntryEditor.setViewConfig(null);
         EntryEditor.clear();
+        EntryEditor.resetUndoHistory();
+        resetDocumentState(null);
         setIsModified(true);
 
         SearchBar.reset();
@@ -508,17 +552,52 @@ async function handleCreateNewLexicon() {
     }
 }
 
-async function handleCloseFile() {
-    console.log("handleCloseFile called. isModified:", isModified);
+let closing = false;
+let saving = false;
 
-    if (isModified) {
-        const modal = document.getElementById("closeConfirmModal");
-        if (modal) {
-            modal.style.display = "flex";
+function initWindowClose() {
+    const appWindow = getCurrentWebviewWindow();
+    appWindow.onCloseRequested(event => {
+        // Tauri destroys the window automatically unless prevented.
+        if (!isModified && !closing && !saving) return;
+        event.preventDefault();
+        void requestClose("window");
+    }).catch(error => alert("Could not enable the unsaved changes prompt for window close: " + error));
+}
+
+function confirmClose(): Promise<string> {
+    const dialog = document.getElementById("closeConfirmModal") as HTMLDialogElement;
+    // Escape must not reuse a previous choice.
+    dialog.returnValue = "cancel";
+    return new Promise(resolve => {
+        dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
+        dialog.showModal();
+    });
+}
+
+async function requestClose(target: "file" | "window") {
+    if (closing || saving) return;
+    closing = true;
+    const lexicon = currentLexicon;
+    try {
+        if (isModified) {
+            const choice = await confirmClose();
+            if (lexicon !== currentLexicon) return;
+            if (choice === "review") {
+                DiffViewer.showUnsavedChanges();
+                return;
+            }
+            if (choice === "save") {
+                if (!await handleSaveFile() || isModified || lexicon !== currentLexicon) return;
+            } else if (choice !== "discard") return;
         }
-        return;
+        if (target === "window") await getCurrentWebviewWindow().destroy();
+        else performCloseFile();
+    } catch (error) {
+        alert("Could not close: " + error);
+    } finally {
+        closing = false;
     }
-    performCloseFile();
 }
 
 function performCloseFile() {
@@ -530,6 +609,8 @@ function performCloseFile() {
     selectedEntry = null;
     EntryEditor.setViewConfig(null);
     EntryEditor.clear();
+    EntryEditor.resetUndoHistory();
+    resetDocumentState(null);
     setIsModified(false);
 
     SearchBar.reset();
@@ -549,6 +630,8 @@ async function handleRemoveEntry() {
     const idx = lexicon.entry.indexOf(entry);
     if (idx >= 0) {
         lexicon.entry.splice(idx, 1);
+        // Keep the same object, including its metadata drafts and edit history.
+        deletions.push({ entry, index: idx, revision: editRevision + 1 });
         if (selectedEntry === entry) {
             selectedEntry = null;
             EntryEditor.clear();
@@ -557,6 +640,17 @@ async function handleRemoveEntry() {
         renderEntries();
         updateActionAvailability();
     }
+}
+
+function undoDelete() {
+    if (!currentLexicon) return;
+    const deleted = deletions.pop();
+    if (!deleted) return;
+    currentLexicon.entry.splice(deleted.index, 0, deleted.entry);
+    handleEntrySelect(deleted.entry);
+    handleLexiconChange();
+    renderEntries();
+    document.querySelector("#lexiconTableBody tr.selected")?.scrollIntoView({ block: "nearest" });
 }
 
 async function handleOpenFile() {
@@ -609,6 +703,8 @@ async function handleOpenFile() {
 
             selectedEntry = null;
             EntryEditor.clear();
+            EntryEditor.resetUndoHistory();
+            resetDocumentState(snapshotDocument());
             setIsModified(false);
 
             SearchBar.reset();
@@ -651,15 +747,16 @@ async function persistTablePreferences(path: string) {
 
 async function handleSaveFile(): Promise<boolean> {
     const lexicon = currentLexicon;
-    if (!lexicon || !canSaveMetadataDrafts()) return false;
+    if (saving || !lexicon || !canSaveMetadataDrafts()) return false;
+    saving = true;
 
     try {
-        // If we don't have a path, use save_file_dialog_command to pick one
-        if (!currentFilePath) {
+        let filePath = currentFilePath;
+        if (!filePath) {
             const savedPath = await invoke<string>("save_file_dialog_command");
             if (currentLexicon !== lexicon) return false;
             if (savedPath) {
-                currentFilePath = savedPath;
+                filePath = savedPath;
             } else {
                 return false; // Cancelled
             }
@@ -667,7 +764,8 @@ async function handleSaveFile(): Promise<boolean> {
         }
 
         const revision = editRevision;
-        const filePath = currentFilePath;
+        const written = snapshotDocument();
+        const finishSave = EntryEditor.prepareSave();
         const xmlString = await invoke<string>("build_xml_command", {
             data: { lexicon },
         });
@@ -679,16 +777,22 @@ async function handleSaveFile(): Promise<boolean> {
         });
 
         if (currentLexicon !== lexicon) return false;
+        currentFilePath = filePath;
         if (pendingTablePreferences) await persistTablePreferences(filePath);
         if (currentLexicon !== lexicon) return false;
-        const hasNewerEdits = revision !== editRevision;
-        if (!hasNewerEdits) setIsModified(false);
+        finishSave();
+        deletions = deletions.filter(deletion => deletion.revision > revision);
+        savedDocument = written;
+        const hasNewerEdits = hasDocumentChanges();
+        setIsModified(hasNewerEdits);
         alert(hasNewerEdits ? "File saved. Newer edits are still unsaved." : "File saved!");
         return true;
     } catch (e) {
         console.error(e);
         alert("Error saving file: " + e);
         return false;
+    } finally {
+        saving = false;
     }
 }
 

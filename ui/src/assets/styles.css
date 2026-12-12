@@ -853,6 +853,8 @@ textarea,
   background: transparent;
 }
 
+#discardChangesBtn { margin-left: auto; }
+
 .panel-footer {
   min-height: 48px;
   padding: var(--space-sm) var(--space-md);
@@ -888,6 +890,18 @@ textarea,
   border: 1px solid var(--app-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
+}
+
+#closeConfirmModal {
+  width: min(90vw, 600px);
+}
+
+#closeConfirmModal .dialog-footer {
+  flex-wrap: wrap;
+}
+
+#closeConfirmReview {
+  margin-right: auto;
 }
 
 .dialog-md {

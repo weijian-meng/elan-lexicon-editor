@@ -42,7 +42,7 @@ function harness(filePath, sidecarPath, sidecarContent) {
         },
       };
       if (name === './EntryEditor') return {
-        setViewConfig(value) { config = value; }, clear() {},
+        setViewConfig(value) { config = value; }, clear() {}, resetUndoHistory() {},
       };
       if (name === './LexiconTable') return { discoverColumns() {}, resetDisplayConfig() {} };
       if (name === './SearchBar') return { reset() {} };

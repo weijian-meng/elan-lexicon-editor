@@ -38,7 +38,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function harness({ leftType, baseline, working, diff, confirmChange = async () => true }) {
+function harness({ path = "/test/lexicon.xml", leftType, baseline, working, diff, confirmChange = async () => true }) {
   const ids = new Map();
   const calls = [];
   const changes = [];
@@ -71,7 +71,7 @@ function harness({ leftType, baseline, working, diff, confirmChange = async () =
   };
   vm.runInNewContext(compiled, context);
   context.exports.init({
-    getLexicon: () => current, getCurrentFile: () => '/test/lexicon.xml', getRevision: () => revision,
+    getLexicon: () => current, getCurrentFile: () => path, getRevision: () => revision,
     onChange: (before, after) => { revision++; changes.push([before, after]); },
   });
   const result = () => get('diffResults');
@@ -81,6 +81,12 @@ function harness({ leftType, baseline, working, diff, confirmChange = async () =
   };
   const button = label => [...walk(result())].find(node => node.textContent === label && node.onclick);
   return {
+    reviewUnsaved() {
+      get('diffLeftSource').options = ['empty', 'disk', 'head', 'working'].map(value => ({ value }));
+      get('diffRightSource').options = ['working', 'disk', 'head'].map(value => ({ value }));
+      select('diffRightSource', 'head', 'Last Commit');
+      context.exports.showUnsavedChanges();
+    },
     calls, changes, button, run: () => get('diffRunBtn').event('click'),
     replaceSource: next => { source = next; },
     replaceWorking: next => { current = next; },
@@ -199,5 +205,22 @@ for (const interruption of ['cancel', 'switch source', 'switch document']) {
     assert.deepEqual(working.entry, [changed]);
     assert.deepEqual(app.changes, []);
     if (interruption === 'switch document') assert.match(app.text(), /Run the comparison again/);
+  });
+}
+
+for (const path of ['/test/file.xml', null]) {
+  test(`Review from Close compares working edits against ${path ? 'disk' : 'an empty lexicon'} automatically`, async () => {
+    const working = { entry: [entry('id', 'edited')] };
+    const baseline = { entry: [entry('id', 'saved')] };
+    const app = harness({ path, leftType: 'head', baseline, working, diff: empty });
+    app.reviewUnsaved();
+    await settle();
+    if (path) assert.deepEqual(app.calls[0][1].source, { type: 'disk', path });
+    else assert.equal(app.calls.length, 1);
+    const [command, { left, right }] = app.calls.at(-1);
+    assert.equal(command, 'diff');
+    assert.deepEqual(left.data.lexicon, path ? baseline : { entry: [] });
+    assert.deepEqual(right.data.lexicon, working);
+    assert.deepEqual(app.changes, []);
   });
 }
