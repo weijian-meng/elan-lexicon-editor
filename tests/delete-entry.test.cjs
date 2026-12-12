@@ -25,7 +25,12 @@ function harness(confirmDelete = async () => true, save = async () => {}) {
         prepareSave: () => () => {},
       };
       if (name === '@tauri-apps/api/core') return {
-        async invoke(command) { if (command === 'save_file_command') await save(); },
+        async invoke(command) {
+          if (command === 'save_file_command') {
+            await save();
+            return { status: 'saved', version: 'updated' };
+          }
+        },
       };
       return {};
     },
@@ -33,6 +38,7 @@ function harness(confirmDelete = async () => true, save = async () => {}) {
   };
   vm.createContext(context);
   vm.runInContext(compiled + `
+    askSafety = async () => "cancel";
     setIsModified = value => { isModified = value; };
     scheduleRenderEntries = () => {};
     renderEntries = () => {};

@@ -2,7 +2,6 @@ pub mod diff;
 pub mod model;
 pub mod normalize;
 pub mod parse;
-#[allow(dead_code)]
 pub mod validate;
 pub mod write;
 

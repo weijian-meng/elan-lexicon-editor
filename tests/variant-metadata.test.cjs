@@ -161,6 +161,7 @@ test('saving waits for a draft spelling even when a different entry is selected'
         async invoke(command, args) {
           commands.push(command);
           if (command === 'build_xml_command') return JSON.stringify(args.data);
+          if (command === 'save_file_command') return { status: 'saved', version: 'updated' };
         },
       };
       return {};
@@ -457,4 +458,20 @@ test('typing the original spelling restores its timestamp without adding empty f
   assert.equal(app.row().form.value, 'changed');
   app.redo();
   assert.equal(app.editor.hasEntryChanges(), false);
+});
+
+test('local recovery preserves draft metadata and still blocks XML save until a spelling is supplied', () => {
+  const entry = { variant: [''] };
+  const original = harness(entry);
+  original.row().metadata[0].input('युलि');
+  const saved = JSON.parse(JSON.stringify({ entry, ...original.editor.recoveryData() }));
+  assert.equal(saved.entry.field, undefined);
+  const restored = harness(saved.entry);
+  restored.editor.restoreDrafts([saved.entry], saved.drafts);
+  restored.reload();
+  assert.equal(restored.row().metadata[0].value, 'युलि');
+  assert.equal(restored.editor.findEntryWithMetadataDraft(), saved.entry);
+  restored.row().form.input('yuli');
+  assert.equal(restored.editor.findEntryWithMetadataDraft(), undefined);
+  assert.deepEqual(structuredClone(saved.entry.field), [devanagari('[yuli: युलि]')]);
 });

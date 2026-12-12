@@ -39,7 +39,7 @@ pub fn parse_xml(xml_content: &str) -> Result<Value, XmlError> {
                 for attr in e.attributes() {
                     let attr = attr?;
                     let key = std::str::from_utf8(attr.key.as_ref())?.to_string();
-                    let val = std::str::from_utf8(attr.value.as_ref())?.to_string();
+                    let val = attr.unescape_value()?.into_owned();
                     attrs.insert(key, Value::String(val));
                 }
                 stack.push(StackItem {

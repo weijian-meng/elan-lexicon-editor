@@ -896,6 +896,9 @@ textarea,
   width: min(90vw, 600px);
 }
 
+#safetyMessage { overflow-wrap: anywhere; }
+
+#safetyDialog .dialog-footer,
 #closeConfirmModal .dialog-footer {
   flex-wrap: wrap;
 }

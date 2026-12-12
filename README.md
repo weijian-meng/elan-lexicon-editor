@@ -45,6 +45,34 @@ separate entry and sense cards with connectors for nested fields. The editor
 layout and lexicon text size are saved locally and apply across lexicons.
 New installations use Cards (legacy).
 
+## Saving and recovering work
+
+**Save** checks the generated XML, entry and sense IDs, and sense order before
+writing. Duplicate or missing IDs block saving. **Save Anyway** lets you keep a
+work in progress with missing lexical units, senses, grammatical categories or
+glosses. These checks cover common structural errors and incomplete entries.
+They do not perform full XML Schema validation.
+
+The editor writes a temporary file alongside the destination and replaces the
+destination in one step. Saving through a symbolic link preserves the link.
+If another program changes the original file, the editor detects the conflict
+when you save. **Review Changes** compares against the file on disk when it is
+available. **Save a Copy** switches the editor to a new filename and leaves
+the original alone. Avoid simultaneous writes from multiple programs.
+
+New, Open and Close offer to save, review or discard pending changes.
+Canceling the file picker keeps the current document open.
+
+While editing, the desktop app periodically writes a recovery copy to the
+`recovery` folder in its local application data directory. It contains the
+working lexicon and pending spelling metadata in unencrypted JSON. The most
+recent edits may be missing if the app stops before the next snapshot.
+After an interruption, choose **Recover** to reopen the edits, **Later** to
+keep the copy for another launch, or **Discard** to remove it. Recovery leaves
+the original XML untouched until you save. Undo history is session-only.
+A successful save with no pending changes or an intentional discard clears
+the recovery copy.
+
 ## Prerequisites
 
 - Node.js 18+ (tested with Node 20)

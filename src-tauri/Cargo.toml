@@ -29,3 +29,8 @@ anyhow = "1.0"
 rfd = "0.15"
 
 tempfile = "3"
+sha2 = "0.10"
+roxmltree = "0.20"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

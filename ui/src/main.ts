@@ -10,6 +10,7 @@ import * as DiffViewer from "./DiffViewer";
 import * as SearchBar from "./SearchBar";
 import { LexiconEntry } from "./LexiconTable";
 import { getFirstElanText } from "./elanText";
+import { Recovery } from "./Recovery";
 import { confirmDelete } from "./confirmDelete";
 import { disableAutomaticTextChanges } from "./textInput";
 
@@ -23,6 +24,9 @@ import "./assets/diff-styles.css";
 let currentLexicon: any = null;
 let pendingTablePreferences = false;
 let currentFilePath: string | null = null;
+let diskVersion: string | null = null;
+let recovery: Recovery | null = null;
+let switching = false;
 let isModified = false;
 // The revision guards asynchronous work. Only differences from the saved document
 // should mark the file modified, even when multiple actions cancel each other out.
@@ -340,7 +344,9 @@ function init() {
 
     if (openBtn) openBtn.addEventListener("click", handleOpenFile);
     if (closeBtn) closeBtn.addEventListener("click", () => void requestClose("file"));
-    if (saveBtn) saveBtn.addEventListener("click", () => handleSaveFile());
+    if (saveBtn) saveBtn.addEventListener("click", () => {
+        if (!switching && !closing) void handleSaveFile();
+    });
     if (diffBtn) diffBtn.addEventListener("click", () => DiffViewer.show());
 
     if (configBtn) configBtn.addEventListener("click", () => ConfigDialog.show());
@@ -357,10 +363,7 @@ function init() {
     // Initial landing state: only New/Open enabled
     updateActionAvailability();
 
-    // Debugging helpers
-    window.addEventListener("beforeunload", (e) => {
-        console.log("Page is unloading/reloading");
-    });
+    if (isTauri()) void startRecovery();
 }
 
 function handleEntrySelect(entry: LexiconEntry) {
@@ -470,7 +473,7 @@ function renderEntries() {
             : [];
     const toShow = entryFilter ? entries.filter(entryFilter) : entries;
 
-    LexiconTable.render(toShow, selectedEntry ? selectedEntry.$.id : null, {
+    LexiconTable.render(toShow, selectedEntry?.$?.id ?? null, {
         sortOrder: getSortOrder(),
     });
 }
@@ -485,6 +488,8 @@ function setIsModified(modified: boolean) {
         console.log(`State changed: isModified = ${modified}`);
     }
     isModified = modified;
+    if (modified) recovery?.schedule();
+    else void recovery?.clear();
     const titleEl = document.getElementById("lexiconTitle");
     if (titleEl) {
         if (modified) titleEl.classList.add("modified");
@@ -499,9 +504,78 @@ function setIsModified(modified: boolean) {
     updateActionAvailability();
 }
 
-function handleNewLexicon() {
-    if (isModified && !confirm("You have unsaved changes. Create new lexicon anyway?")) {
-        return;
+function askSafety(title: string, message: string, choices: Record<string, string>): Promise<string> {
+    const dialog = document.getElementById("safetyDialog") as HTMLDialogElement;
+    document.getElementById("safetyTitle")!.textContent = title;
+    document.getElementById("safetyMessage")!.textContent = message;
+    const form = dialog.querySelector("form")!;
+    form.replaceChildren();
+    for (const [value, label] of Object.entries(choices)) {
+        const button = document.createElement("button");
+        button.className = "button" + (value === "discard" ? " danger" : value === "cancel" ? "" : " primary");
+        button.value = value;
+        button.autofocus = value === "cancel";
+        button.textContent = label;
+        form.appendChild(button);
+    }
+    dialog.returnValue = "cancel";
+    return new Promise(resolve => {
+        dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
+        dialog.showModal();
+    });
+}
+
+function captureRecovery() {
+    return {
+        format: 1, time: Date.now(), title: getLexiconDisplayTitle(),
+        lexicon: currentLexicon, filePath: currentFilePath, diskVersion,
+        selection: currentLexicon.entry.indexOf(selectedEntry),
+        ...EntryEditor.recoveryData(),
+    };
+}
+
+async function startRecovery() {
+    switching = true;
+    try {
+        const data = await invoke<string | null>("start_recovery", { fresh: false });
+        if (data) {
+            const saved = JSON.parse(data);
+            if (saved.format !== 1 || !Array.isArray(saved.lexicon?.entry)) throw new Error("Unknown recovery format.");
+            const choice = await askSafety("Recover unsaved changes?",
+                `${saved.filePath || saved.title} — ${new Date(saved.time).toLocaleString()}. Recovering opens your edits without writing to disk.`,
+                { cancel: "Later", discard: "Discard", recover: "Recover" });
+            if (choice === "recover") {
+                EntryEditor.restoreDrafts(saved.lexicon.entry, saved.drafts);
+                showDocument(saved.lexicon, saved.filePath, saved.diskVersion, saved.viewConfig, true);
+                const selected = saved.lexicon.entry[saved.selection];
+                if (selected) handleEntrySelect(selected);
+                recovery = new Recovery(captureRecovery, true);
+                return;
+            }
+            if (choice === "discard") await invoke("write_recovery", { data: null });
+            else await invoke("start_recovery", { fresh: true });
+        }
+        recovery = new Recovery(captureRecovery);
+    } catch (error) {
+        alert("Could not load crash recovery. The previous copy has been left in place. " + error);
+        try {
+            await invoke("start_recovery", { fresh: true });
+            recovery = new Recovery(captureRecovery);
+        } catch (e) {
+            alert("Crash recovery is unavailable. Save manually. " + e);
+        }
+    } finally {
+        switching = false;
+    }
+}
+
+async function handleNewLexicon() {
+    if (switching || closing || saving) return;
+    switching = true;
+    try {
+        if (!await canLeaveDocument("New")) return;
+    } finally {
+        switching = false;
     }
     const dialog = document.getElementById("newLexiconDialog");
     if (dialog) dialog.classList.remove("hidden");
@@ -518,6 +592,8 @@ function handleCancelNewLexicon() {
 }
 
 async function handleCreateNewLexicon() {
+    if (switching || closing || saving) return;
+    switching = true;
     const nameInput = document.getElementById("lexiconName") as HTMLInputElement;
     const langInput = document.getElementById("lexiconLanguage") as HTMLInputElement;
 
@@ -525,30 +601,19 @@ async function handleCreateNewLexicon() {
     const lang = langInput ? langInput.value : "en";
 
     try {
-        currentLexicon = await invoke<any>("create_lexicon_command", {
-            name,
-            language: lang,
-        });
-        currentFilePath = null;
-        pendingTablePreferences = false;
-        LexiconTable.discoverColumns(currentLexicon);
-        LexiconTable.resetDisplayConfig();
-        selectedEntry = null;
-        EntryEditor.setViewConfig(null);
-        EntryEditor.clear();
-        EntryEditor.resetUndoHistory();
-        resetDocumentState(null);
-        setIsModified(true);
-
-        SearchBar.reset();
-        renderEntries();
-
+        const previous = currentLexicon;
+        const revision = editRevision;
+        const created = await invoke<any>("create_lexicon_command", { name, language: lang });
+        if (currentLexicon !== previous || revision !== editRevision) return;
+        showDocument(created, null, null, null, true);
         handleCancelNewLexicon();
 
         updateActionAvailability();
     } catch (e) {
         console.error(e);
         alert("Error creating lexicon: " + e);
+    } finally {
+        switching = false;
     }
 }
 
@@ -559,13 +624,15 @@ function initWindowClose() {
     const appWindow = getCurrentWebviewWindow();
     appWindow.onCloseRequested(event => {
         // Tauri destroys the window automatically unless prevented.
-        if (!isModified && !closing && !saving) return;
+        if (!isModified && !closing && !saving && !switching && !recovery) return;
         event.preventDefault();
         void requestClose("window");
     }).catch(error => alert("Could not enable the unsaved changes prompt for window close: " + error));
 }
 
-function confirmClose(): Promise<string> {
+function confirmClose(action = "Close"): Promise<string> {
+    document.getElementById("closeConfirmSave")!.textContent =
+        action === "Close" ? "Save & Close" : "Save & Continue";
     const dialog = document.getElementById("closeConfirmModal") as HTMLDialogElement;
     // Escape must not reuse a previous choice.
     dialog.returnValue = "cancel";
@@ -575,25 +642,32 @@ function confirmClose(): Promise<string> {
     });
 }
 
-async function requestClose(target: "file" | "window") {
-    if (closing || saving) return;
-    closing = true;
+async function canLeaveDocument(action: "New" | "Open" | "Close") {
+    if (!isModified) return true;
     const lexicon = currentLexicon;
+    const choice = await confirmClose(action);
+    if (lexicon !== currentLexicon) return false;
+    if (choice === "review") {
+        DiffViewer.showUnsavedChanges();
+        return false;
+    }
+    if (choice === "save") return await handleSaveFile() && !isModified && lexicon === currentLexicon;
+    return choice === "discard";
+}
+
+async function requestClose(target: "file" | "window") {
+    if (closing || saving || switching) return;
+    closing = true;
     try {
-        if (isModified) {
-            const choice = await confirmClose();
-            if (lexicon !== currentLexicon) return;
-            if (choice === "review") {
-                DiffViewer.showUnsavedChanges();
-                return;
-            }
-            if (choice === "save") {
-                if (!await handleSaveFile() || isModified || lexicon !== currentLexicon) return;
-            } else if (choice !== "discard") return;
-        }
-        if (target === "window") await getCurrentWebviewWindow().destroy();
-        else performCloseFile();
+        if (!await canLeaveDocument("Close")) return;
+        if (target === "window") {
+            const revision = editRevision;
+            await recovery?.clear();
+            if (revision !== editRevision) return;
+            await getCurrentWebviewWindow().destroy();
+        } else performCloseFile();
     } catch (error) {
+        if (isModified) recovery?.schedule();
         alert("Could not close: " + error);
     } finally {
         closing = false;
@@ -602,6 +676,7 @@ async function requestClose(target: "file" | "window") {
 
 function performCloseFile() {
     currentLexicon = null;
+    diskVersion = null;
     currentFilePath = null;
     pendingTablePreferences = false;
     LexiconTable.discoverColumns(null);
@@ -653,70 +728,63 @@ function undoDelete() {
     document.querySelector("#lexiconTableBody tr.selected")?.scrollIntoView({ block: "nearest" });
 }
 
-async function handleOpenFile() {
-    if (
-        isModified &&
-        !confirm("You have unsaved changes. Continue opening a new file?")
-    ) {
-        return;
-    }
-
-    try {
-        const fileRes = await invoke<any>("open_file");
-        if (!fileRes) return; // Cancelled
-
-        const { filePath, content } = fileRes;
-
-        const parsed = await invoke<any>("parse_xml_command", { content });
-        console.log("Parsed result:", parsed); // Debug
-
-        if (parsed && parsed.lexicon) {
-            currentLexicon = parsed.lexicon;
-            currentFilePath = filePath;
-            pendingTablePreferences = false;
-            LexiconTable.discoverColumns(currentLexicon);
-            LexiconTable.resetDisplayConfig();
-
-            // Try loading sidecar view config from same directory
-            try {
-                // File dialogs return native paths: Windows also uses backslashes.
-                // Keep the separator so drive roots and UNC shares stay intact.
-                const lastSeparator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
-                const sidecarPath = filePath.slice(0, lastSeparator + 1) + '.lexicon-view.json';
-                const sidecarContent = await invoke<string>("read_text_file", { filePath: sidecarPath });
-                const viewConfig = JSON.parse(sidecarContent.replace(/^\uFEFF/, ''));
-                EntryEditor.setViewConfig(viewConfig);
-                LexiconTable.resetDisplayConfig(viewConfig?.table);
-            } catch {
-                EntryEditor.setViewConfig(null);
-            }
-
-            // Ensure entry is an array
-            if (!currentLexicon.entry) {
-                currentLexicon.entry = [];
-            } else if (!Array.isArray(currentLexicon.entry)) {
-                console.warn("Entry is not an array, wrapping it", currentLexicon.entry);
-                currentLexicon.entry = [currentLexicon.entry];
-            }
-
-            console.log("Entries to render:", currentLexicon.entry); // Debug
-
-            selectedEntry = null;
-            EntryEditor.clear();
-            EntryEditor.resetUndoHistory();
-            resetDocumentState(snapshotDocument());
-            setIsModified(false);
-
-            SearchBar.reset();
-            renderEntries();
-
-            updateActionAvailability();
-        } else {
-            alert("Invalid file format: Could not find <lexicon> tag.");
+function showDocument(lexicon: any, filePath: string | null, version: string | null, view: any, modified: boolean) {
+    if (!lexicon || Array.isArray(lexicon) || typeof lexicon !== "object") throw new Error("Invalid lexicon.");
+    if (!lexicon.entry) lexicon.entry = [];
+    else if (!Array.isArray(lexicon.entry)) lexicon.entry = [lexicon.entry];
+    for (const [index, entry] of lexicon.entry.entries()) {
+        if (!entry || typeof entry !== "object" ||
+            (entry.sense && (!Array.isArray(entry.sense) || entry.sense.some((s: unknown) => !s || typeof s !== "object")))) {
+            throw new Error(`Invalid structure in entry ${index + 1}.`);
         }
+    }
+    void recovery?.clear();
+    currentLexicon = lexicon;
+    currentFilePath = filePath;
+    diskVersion = version;
+    pendingTablePreferences = false;
+    LexiconTable.discoverColumns(lexicon);
+    LexiconTable.resetDisplayConfig(view?.table);
+    selectedEntry = null;
+    EntryEditor.setViewConfig(view);
+    EntryEditor.clear();
+    EntryEditor.resetUndoHistory();
+    resetDocumentState(modified ? null : snapshotDocument());
+    setIsModified(modified);
+    SearchBar.reset();
+    renderEntries();
+    updateActionAvailability();
+}
+
+async function handleOpenFile() {
+    if (switching || closing || saving) return;
+    switching = true;
+    try {
+        if (!await canLeaveDocument("Open")) return;
+        const previous = currentLexicon;
+        const revision = editRevision;
+        const file = await invoke<any>("open_file");
+        if (!file) return;
+        const { filePath, content, version } = file;
+        const parsed = await invoke<any>("parse_xml_command", { content });
+        let view = null;
+        try {
+            const separator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+            const sidecarPath = filePath.slice(0, separator + 1) + '.lexicon-view.json';
+            const sidecar = await invoke<string>("read_text_file", { filePath: sidecarPath });
+            view = JSON.parse(sidecar.replace(/^\uFEFF/, ''));
+        } catch {
+            // Missing or invalid optional preferences should not block opening.
+        }
+        if (currentLexicon !== previous || revision !== editRevision) {
+            alert("The current document changed while opening. Please try again.");
+            return;
+        }
+        showDocument(parsed.lexicon, filePath, version, view, false);
     } catch (e) {
-        console.error(e);
         alert("Error opening file: " + e);
+    } finally {
+        switching = false;
     }
 }
 
@@ -771,12 +839,43 @@ async function handleSaveFile(): Promise<boolean> {
         });
 
         if (currentLexicon !== lexicon) return false;
-        await invoke("save_file_command", {
-            filePath,
-            content: xmlString,
-        });
-
-        if (currentLexicon !== lexicon) return false;
+        let expectedVersion = diskVersion;
+        let allowIncomplete = false;
+        type SaveResult = { status: "saved"; version: string } | { status: "conflict" } |
+            { status: "incomplete"; message: string };
+        while (true) {
+            const result = await invoke<SaveResult>("save_file_command", {
+                filePath, content: xmlString, expectedVersion, allowIncomplete,
+            });
+            if (currentLexicon !== lexicon) return false;
+            if (result.status === "saved") {
+                diskVersion = result.version;
+                break;
+            }
+            if (result.status === "incomplete") {
+                const choice = await askSafety("Incomplete entries", result.message,
+                    { cancel: "Cancel", save: "Save Anyway" });
+                if (choice !== "save") return false;
+                allowIncomplete = true;
+            } else if (result.status === "conflict") {
+                const choice = expectedVersion
+                    ? await askSafety("File changed outside the editor",
+                        "The file changed, moved or was deleted. Your edits are still open. Save to a new file to keep both versions.",
+                        { cancel: "Cancel", review: "Review Changes", copy: "Save a Copy" })
+                    : await askSafety("File already exists", "Choose a new filename to avoid overwriting an existing file.",
+                        { cancel: "Cancel", copy: "Choose Filename" });
+                if (choice === "review") DiffViewer.showUnsavedChanges();
+                if (choice !== "copy") return false;
+                const copy = await invoke<string | null>("save_file_dialog_command");
+                if (!copy) return false;
+                filePath = copy;
+                expectedVersion = null;
+            } else throw new Error("Unexpected save response.");
+            if (currentLexicon !== lexicon || revision !== editRevision) {
+                alert("The document changed. Save again to include your latest edits.");
+                return false;
+            }
+        }
         currentFilePath = filePath;
         if (pendingTablePreferences) await persistTablePreferences(filePath);
         if (currentLexicon !== lexicon) return false;
@@ -789,7 +888,7 @@ async function handleSaveFile(): Promise<boolean> {
         return true;
     } catch (e) {
         console.error(e);
-        alert("Error saving file: " + e);
+        await askSafety("Could not save the lexicon", String(e), { cancel: "Back to Editor" });
         return false;
     } finally {
         saving = false;

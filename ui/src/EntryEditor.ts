@@ -208,6 +208,29 @@ export function findEntryWithMetadataDraft() {
   return getLexicon?.()?.entry?.find(hasMetadataDraft);
 }
 
+// Unkeyed draft metadata cannot go into ELAN XML. Store it separately
+// alongside the working lexicon in the local crash recovery copy.
+type RecoveryDraft = [number, Draft];
+
+export function recoveryData() {
+  const drafts: RecoveryDraft[] = [];
+  getLexicon?.()?.entry?.forEach((entry, index) => {
+    if (hasMetadataDraft(entry)) {
+      for (const draft of snapshot(entry).drafts) drafts.push([index, draft]);
+    }
+  });
+  return { drafts, viewConfig };
+}
+
+export function restoreDrafts(entries: LexiconEntry[], drafts: RecoveryDraft[]) {
+  for (const [entryIndex, [field, rowIndex, values]] of drafts) {
+    const entry = entries[entryIndex];
+    const row = toElanTextArray(entry[field])[rowIndex];
+    if (!row || typeof row !== "object") throw new Error("Missing metadata draft row.");
+    metadataDrafts.set(row, new Map(values));
+  }
+}
+
 function getAttachedMetadataDescriptors(structuralField: string) {
   return Object.entries(viewConfig?.parsers || {}).filter(
     (entry): entry is [string, KeyedListDescriptor] =>
@@ -692,7 +715,7 @@ function markChanged(updateTimestamp = true) {
     if (history.baseline.dateModified === undefined) delete attrs.dateModified;
     else attrs.dateModified = history.baseline.dateModified;
   }
-  const backToOriginal = !hasMetadataDraft(selectedEntry) && JSON.stringify(selectedEntry) === history.baseline.data;
+  const backToOriginal = !history.baseline.drafts.length && !hasMetadataDraft(selectedEntry) && JSON.stringify(selectedEntry) === history.baseline.data;
   if (!backToOriginal && attrs) {
     if (updateTimestamp) attrs.dateModified = new Date().toISOString();
     else if (previousDate !== undefined) attrs.dateModified = previousDate;
