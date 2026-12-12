@@ -71,7 +71,7 @@ jobs:
 
             See the assets below to download the installer for your platform.
           releaseDraft: false
-          prerelease: true
+          prerelease: ${{ steps.release_notes.outputs.prerelease }}
 
       - name: Upload bundles
         if: always()

@@ -157,8 +157,10 @@ appear in previews but are omitted from releases unless marked as breaking.
 
 GitHub Actions shows a **Change notes** run summary for each branch push and
 pull request. Pushes cover all unreleased commits, while pull requests cover
-only commits unique to that PR. Pushing a version tag includes the generated
-notes in the existing GitHub prerelease. The baseline is the closest
+only commits unique to that PR. Pushing a version tag matching the package version includes the generated
+notes in the GitHub release. Tags with a prerelease suffix such as
+`v0.4.0-beta.1` or `v0.4.0-rc.1` produce prereleases. A plain version tag
+such as `v0.4.0` produces a regular release. The baseline is the closest
 `v<number>...` tag on the first-parent history, including beta tags.
 
 ## CI

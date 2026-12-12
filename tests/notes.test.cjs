@@ -8,7 +8,7 @@ const { join } = require('node:path');
 function repo(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'lexicon-notes-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const env = { ...process.env, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '' };
+  const env = { ...process.env, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '', GITHUB_REF_TYPE: '', GITHUB_REF_NAME: '' };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
     '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim();
   const notes = (...args) => execFileSync(process.execPath, [join(__dirname, '../scripts/notes.cjs'), ...args],
@@ -31,6 +31,7 @@ test('release excludes the previous tag and development work, including on a tag
   assert.match(notes(), /No changes in this range/);
   env.GITHUB_OUTPUT = join(cwd, 'output');
   env.GITHUB_STEP_SUMMARY = join(cwd, 'summary');
+  env.GITHUB_REF_NAME = 'v1.0.0-beta.10';
   const body = notes('--release');
   assert.match(body, /### Added\s+- Add undo/);
   assert.match(body, /### Fixed\s+- Preserve typing groups/);
@@ -38,7 +39,7 @@ test('release excludes the previous tag and development work, including on a tag
   assert.equal(readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), body);
   const output = readFileSync(env.GITHUB_OUTPUT, 'utf8');
   const delimiter = output.split('\n')[0].split('<<')[1];
-  assert.equal(output, 'notes<<' + delimiter + '\n' + body + delimiter + '\n');
+  assert.equal(output, 'notes<<' + delimiter + '\n' + body + delimiter + '\nprerelease=true\n');
 });
 
 test('unreleased notes cover untagged history, arbitrary ranges and breaking changes', t => {
@@ -56,4 +57,17 @@ test('unreleased notes cover untagged history, arbitrary ranges and breaking cha
   assert.match(range, /### Breaking changes\s+- Replace format/);
   assert.match(range, /Convert old files first/);
   assert.doesNotMatch(range, /original view|fixtures|last bug/);
+});
+
+test('only a prerelease suffix marks a version as a GitHub prerelease', t => {
+  const { commit, notes, cwd, env } = repo(t);
+  commit('Initial release');
+  for (const [tag, expected] of [
+    ['v0.4.0-beta.1', true], ['v0.4.0-rc.1', true], ['v0.4.0', false], ['v0.4.0+mac-arm', false],
+  ]) {
+    env.GITHUB_REF_NAME = tag;
+    env.GITHUB_OUTPUT = join(cwd, tag);
+    notes('--release');
+    assert.ok(readFileSync(env.GITHUB_OUTPUT, 'utf8').endsWith('prerelease=' + expected + '\n'));
+  }
 });

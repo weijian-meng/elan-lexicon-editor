@@ -78,8 +78,14 @@ try {
   process.stdout.write(notes);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, notes);
   if (process.env.GITHUB_OUTPUT && process.argv.includes('--release')) {
+    const tag = process.env.GITHUB_REF_NAME;
+    if (process.env.GITHUB_REF_TYPE === 'tag' && tag !== 'v' + require('../package.json').version) {
+      throw new Error('Release tag does not match package.json: ' + tag);
+    }
+    // A hyphen in build metadata alone does not indicate a prerelease.
+    const prerelease = (tag || '').split('+')[0].includes('-');
     const end = randomUUID();
-    appendFileSync(process.env.GITHUB_OUTPUT, 'notes<<' + end + '\n' + notes + end + '\n');
+    appendFileSync(process.env.GITHUB_OUTPUT, 'notes<<' + end + '\n' + notes + end + '\nprerelease=' + prerelease + '\n');
   }
 } catch (error) {
   console.error(error.message);
