@@ -12,6 +12,7 @@ import {
   setFirstElanText,
   toElanTextArray,
 } from "./elanText";
+import { confirmChange } from "./confirmDelete";
 import { LexiconEntry, LexiconSense } from "./LexiconTable";
 
 type Lexicon = {
@@ -72,8 +73,16 @@ let onChange: (() => void) | null = null;
 let refs: { [key: string]: HTMLElement | null } = {};
 let selectedEntry: LexiconEntry | null = null;
 
-// Track original state for discard functionality
-let originalEntry: string | null = null;
+type Draft = [MetadataParent, number, [string, string][]];
+type Snapshot = { data: string; drafts: Draft[]; dateModified?: string };
+type History = { baseline: Snapshot; past: Snapshot[]; current: Snapshot; future: Snapshot[] };
+const histories = new Map<LexiconEntry, History>();
+const changedEntries = new Set<LexiconEntry>();
+const historyLimit = 100;
+let history: History | null = null;
+let typingTarget: EventTarget | null = null;
+let lastTypingTarget: EventTarget | null = null;
+let lastTypedAt = 0;
 
 // Sidecar view config for field grouping
 let viewConfig: ViewConfig | null = null;
@@ -191,7 +200,7 @@ function getMetadataDraft(row: ElanTextValue | undefined) {
   return row && typeof row === "object" ? metadataDrafts.get(row) : undefined;
 }
 
-function hasMetadataDraft(entry: LexiconEntry) {
+export function hasMetadataDraft(entry: LexiconEntry) {
   return metadataParents.some((field) => toElanTextArray(entry[field]).some(getMetadataDraft));
 }
 
@@ -199,11 +208,44 @@ export function findEntryWithMetadataDraft() {
   return getLexicon?.()?.entry?.find(hasMetadataDraft);
 }
 
+// Unkeyed draft metadata cannot go into ELAN XML. Store it separately
+// alongside the working lexicon in the local crash recovery copy.
+type RecoveryDraft = [number, Draft];
+
+export function recoveryData() {
+  const drafts: RecoveryDraft[] = [];
+  getLexicon?.()?.entry?.forEach((entry, index) => {
+    if (hasMetadataDraft(entry)) {
+      for (const draft of snapshot(entry).drafts) drafts.push([index, draft]);
+    }
+  });
+  return { drafts, viewConfig };
+}
+
+export function restoreDrafts(entries: LexiconEntry[], drafts: RecoveryDraft[]) {
+  for (const [entryIndex, [field, rowIndex, values]] of drafts) {
+    const entry = entries[entryIndex];
+    const row = toElanTextArray(entry[field])[rowIndex];
+    if (!row || typeof row !== "object") throw new Error("Missing metadata draft row.");
+    metadataDrafts.set(row, new Map(values));
+  }
+}
+
 function getAttachedMetadataDescriptors(structuralField: string) {
   return Object.entries(viewConfig?.parsers || {}).filter(
     (entry): entry is [string, KeyedListDescriptor] =>
       entry[1].type === "keyed-list" && entry[1].attachTo === structuralField
   );
+}
+
+export function getFieldAttachments() {
+  const parents = new Map<string, { parent: string; label: string }>();
+  for (const parent of ["variant", "phonetic"]) {
+    for (const [name, desc] of getAttachedMetadataDescriptors(parent)) {
+      parents.set(name, { parent, label: desc.valueLabel || name });
+    }
+  }
+  return parents;
 }
 
 function readAttachedMetadata(entry: LexiconEntry, name: string, desc: KeyedListDescriptor) {
@@ -324,7 +366,7 @@ function handleMetadataChange(
 }
 
 function bindValidatedTextInput(
-  input: HTMLInputElement, readValue: () => string, onEdit: (value: string) => string | void
+  input: HTMLInputElement | HTMLTextAreaElement, readValue: () => string, onEdit: (value: string) => string | void
 ) {
   input.oninput = () => {
     const error = onEdit(input.value) || "";
@@ -339,6 +381,13 @@ function bindValidatedTextInput(
   };
 }
 
+function bindDisclosure(button: HTMLElement) {
+  button.setAttribute("aria-expanded", "true");
+  button.onclick = () => {
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  };
+}
+
 function fillMultiFieldContainer(
   container: HTMLElement,
   values: any,
@@ -347,7 +396,8 @@ function fillMultiFieldContainer(
   onChange: (index: number, value: string) => string | void,
   onRemove: (index: number) => void,
   minItems?: number,
-  structuralField?: string
+  structuralField?: string,
+  label = structuralField === "variant" ? "Variant" : structuralField === "phonetic" ? "Phonetic" : "Note"
 ): void {
   container.innerHTML = "";
   const items = toElanTextArray(values);
@@ -360,10 +410,13 @@ function fillMultiFieldContainer(
     const inputRow = document.createElement("div");
     inputRow.className = "multi-field-input-row";
 
-    const input = document.createElement("input");
-    input.type = "text";
+    const input = structuralField ? document.createElement("input") : document.createElement("textarea");
+    if (structuralField) input.setAttribute("type", "text");
+    else input.setAttribute("rows", "1");
     input.value = getElanText(item);
     input.className = inputClassName;
+    input.placeholder = " ";
+    input.setAttribute("aria-label", label);
     if (structuralField && attachedDescs.length > 0) {
       bindValidatedTextInput(input, () => getElanTextValues(selectedEntry?.[structuralField])[index] || "", (value) => {
         const error = onChange(index, value);
@@ -378,6 +431,8 @@ function fillMultiFieldContainer(
     removeButton.type = "button";
     removeButton.textContent = "Remove";
     removeButton.className = "button danger small";
+    removeButton.title = `Remove ${label} ${index + 1}`;
+    removeButton.setAttribute("aria-label", removeButton.title);
     if (minItems && items.length <= minItems) {
       removeButton.disabled = true;
     }
@@ -386,6 +441,15 @@ function fillMultiFieldContainer(
     inputRow.appendChild(input);
     inputRow.appendChild(removeButton);
     group.appendChild(inputRow);
+
+    const caption = document.createElement(attachedDescs.length ? "button" : "span");
+    caption.className = "outline-caption";
+    caption.textContent = label;
+    if (attachedDescs.length) {
+      caption.setAttribute("type", "button");
+      bindDisclosure(caption);
+    }
+    inputRow.appendChild(caption);
 
     // Render attached metadata inline
     if (structuralField && attachedDescs.length > 0) {
@@ -402,6 +466,7 @@ function fillMultiFieldContainer(
         const metaInput = document.createElement("input");
         metaInput.type = "text";
         metaInput.className = "metadata-input";
+        metaInput.setAttribute("aria-label", desc.valueLabel || name);
         const read = () => getMetadataInputState(structuralField, index, name, desc);
         const refresh = () => {
           const { value, error, hint } = read();
@@ -409,7 +474,7 @@ function fillMultiFieldContainer(
           metaInput.setCustomValidity("");
           metaInput.readOnly = !desc.editable || !!error;
           metaInput.title = error || hint || "";
-          metaInput.placeholder = metaInput.title;
+          metaInput.placeholder = metaInput.title || " ";
         };
         refreshMetadata.push(refresh);
         refresh();
@@ -483,6 +548,7 @@ function appendMultiFieldSection(
   const addButton = document.createElement("button");
   addButton.type = "button";
   addButton.textContent = `Add ${label}`;
+  addButton.title = addButton.textContent;
   addButton.className = "button secondary small";
   addButton.onclick = onAdd;
 
@@ -504,7 +570,8 @@ function appendMultiFieldSection(
     onChange,
     onRemove,
     minItems,
-    structuralField
+    structuralField,
+    label
   );
 }
 
@@ -549,6 +616,8 @@ export function init(options: EntryEditorOptions) {
     options && typeof options.onChange === "function" ? options.onChange : null;
 
   refs.entryDetails = $("entryDetails");
+  const entryToggle = $("entryToggle");
+  if (entryToggle) bindDisclosure(entryToggle);
   refs.emptySelection = $("emptySelection");
   refs.lexicalUnitInput = $("lexicalUnit");
   refs.morphTypeInput = $("morphType");
@@ -577,9 +646,20 @@ export function init(options: EntryEditorOptions) {
     refs.discardChangesBtn.onclick = handleDiscardChanges;
   }
 
-  // Use 'input' event for immediate change detection to avoid blur/click race conditions
-  if (refs.lexicalUnitInput) refs.lexicalUnitInput.addEventListener("input", updateEntryFromForm);
-  if (refs.morphTypeInput) refs.morphTypeInput.addEventListener("input", updateEntryFromForm);
+  refs.undoEntryBtn = $("undoEntryBtn");
+  refs.redoEntryBtn = $("redoEntryBtn");
+  if (refs.undoEntryBtn) refs.undoEntryBtn.onclick = () => stepHistory(false);
+  if (refs.redoEntryBtn) refs.redoEntryBtn.onclick = () => stepHistory(true);
+
+  // Only coalesce contiguous typing in one control. Paste and structural edits stand alone.
+  refs.entryDetails?.addEventListener("input", event => {
+    const kind = (event as InputEvent).inputType;
+    typingTarget = ["insertText", "insertCompositionText", "deleteContentBackward", "deleteContentForward"]
+      .includes(kind) ? event.target : null;
+  }, true);
+  refs.entryDetails?.addEventListener("input", () => { typingTarget = null; });
+  refs.entryDetails?.addEventListener("focusout", () => { lastTypingTarget = null; });
+  document.addEventListener?.("keydown", handleHistoryShortcut);
 
   ensureDatalist(AUTOCOMPLETE_IDS.morphType);
   ensureDatalist(AUTOCOMPLETE_IDS.grammaticalCategory);
@@ -604,55 +684,179 @@ function updateEntryHeading() {
   }
 }
 
-function markChanged(updateTimestamp = true) {
-  console.log("EntryEditor: markChanged called");
-  if (updateTimestamp && selectedEntry && selectedEntry.$) {
-    selectedEntry.$.dateModified = new Date().toISOString();
+function snapshot(entry: LexiconEntry): Snapshot {
+  // Draft metadata lives outside the XML model and is keyed by row identity.
+  const drafts: Draft[] = [];
+  for (const field of metadataParents) {
+    toElanTextArray(entry[field]).forEach((row, index) => {
+      const draft = getMetadataDraft(row);
+      if (draft) drafts.push([field, index, Array.from(draft)]);
+    });
   }
-
-  if (refs.entryStatus) {
-    refs.entryStatus.textContent = "Modified";
-    refs.entryStatus.classList.add("modified");
-  }
-  if (refs.discardChangesBtn) {
-    (refs.discardChangesBtn as HTMLButtonElement).disabled = false;
-  }
-
-  if (onChange) onChange();
+  return { data: JSON.stringify(entry), drafts, dateModified: entry.$?.dateModified };
 }
 
-function handleDiscardChanges() {
-  if (!originalEntry || !selectedEntry) return;
+function startHistory(entry: LexiconEntry): History {
+  const current = snapshot(entry);
+  return { baseline: current, past: [], current, future: [] };
+}
 
-  // confirm is optional here, maybe nice to have
-  if (!confirm("Discard all changes to this entry?")) return;
+function updateDirty(entry: LexiconEntry, state: History) {
+  if (state.current === state.baseline) changedEntries.delete(entry);
+  else changedEntries.add(entry);
+}
 
-  // Restore deep copy
-  const restored = JSON.parse(originalEntry);
+function markChanged(updateTimestamp = true) {
+  if (!selectedEntry || !history) return;
+  // A round trip to the original content should also restore its timestamp.
+  const attrs = selectedEntry.$;
+  const previousDate = attrs?.dateModified;
+  if (attrs) {
+    if (history.baseline.dateModified === undefined) delete attrs.dateModified;
+    else attrs.dateModified = history.baseline.dateModified;
+  }
+  const backToOriginal = !history.baseline.drafts.length && !hasMetadataDraft(selectedEntry) && JSON.stringify(selectedEntry) === history.baseline.data;
+  if (!backToOriginal && attrs) {
+    if (updateTimestamp) attrs.dateModified = new Date().toISOString();
+    else if (previousDate !== undefined) attrs.dateModified = previousDate;
+  }
+  if (backToOriginal && history.current === history.baseline) return;
+  const now = Date.now();
+  if (!typingTarget || typingTarget !== lastTypingTarget || now - lastTypedAt > 800) {
+    history.past.push(history.current);
+    if (history.past.length > historyLimit) history.past.shift();
+  }
+  lastTypingTarget = typingTarget;
+  lastTypedAt = now;
+  history.current = backToOriginal ? history.baseline : snapshot(selectedEntry);
+  history.future = [];
+  histories.set(selectedEntry, history);
+  updateDirty(selectedEntry, history);
+  updateUndoStatus();
+  onChange?.();
+}
 
-  // Update selectedEntry in place (keeping reference if possible, or we need to update parent)
-  // Since selectedEntry is a reference to an object inside currentLexicon.entry array, we can modify properties.
-  // However, safest is to clear all props and copy back.
-  Object.keys(selectedEntry).forEach(key => delete selectedEntry![key]);
-  Object.assign(selectedEntry, restored);
-
-  renderEntryForm();
-
-  // Reset status
+function updateUndoStatus() {
+  const modified = !!selectedEntry && changedEntries.has(selectedEntry);
   if (refs.entryStatus) {
-    refs.entryStatus.textContent = "No changes";
-    refs.entryStatus.classList.remove("modified");
+    refs.entryStatus.textContent = modified ? "Modified" : "No changes";
+    refs.entryStatus.classList.toggle("modified", modified);
   }
-  if (refs.discardChangesBtn) {
-    (refs.discardChangesBtn as HTMLButtonElement).disabled = true;
-  }
+  if (refs.undoEntryBtn) (refs.undoEntryBtn as HTMLButtonElement).disabled = !history?.past.length;
+  if (refs.redoEntryBtn) (refs.redoEntryBtn as HTMLButtonElement).disabled = !history?.future.length;
+  if (refs.discardChangesBtn) (refs.discardChangesBtn as HTMLButtonElement).disabled = !modified;
+}
 
-  // Notify parent that we "changed" (reverted) so table updates (if anything changed in table view)
-  if (onChange) onChange();
+export function hasEntryChanges() {
+  return changedEntries.size > 0;
+}
+
+export function forgetEntry(entry: LexiconEntry) {
+  histories.delete(entry);
+  changedEntries.delete(entry);
+}
+
+export function resetUndoHistory() {
+  histories.clear();
+  changedEntries.clear();
+  history = selectedEntry ? startHistory(selectedEntry) : null;
+  lastTypingTarget = null;
+  updateUndoStatus();
+}
+
+// Keep edits made while the backend was saving, with the written version as the new baseline.
+export function prepareSave() {
+  lastTypingTarget = null;
+  const pending = Array.from(histories, ([entry, state]) => ({ entry, state, saved: state.current }));
+  return () => {
+    for (const { entry, state, saved } of pending) {
+      if (histories.get(entry) !== state) continue;
+      state.baseline = saved;
+      const index = state.past.lastIndexOf(saved);
+      if (state.current === saved) {
+        state.past = [];
+        state.future = [];
+        histories.delete(entry);
+      } else if (index >= 0) {
+        state.past = state.past.slice(index);
+      } else {
+        state.past = [saved];
+        state.future = [];
+      }
+      updateDirty(entry, state);
+    }
+    lastTypingTarget = null;
+    updateUndoStatus();
+  };
+}
+
+function restoreSnapshot(entry: LexiconEntry, state: History, next: Snapshot) {
+  lastTypingTarget = null;
+  const expanded = new Map(entry.sense?.map(sense => [sense.$?.id, expandedSenses.get(sense)]));
+  // Keep the reference shared with the table and the lexicon.
+  for (const key of Object.keys(entry)) delete entry[key];
+  Object.assign(entry, JSON.parse(next.data));
+  for (const [field, index, values] of next.drafts) {
+    const row = toElanTextArray(entry[field])[index];
+    if (row && typeof row === "object") metadataDrafts.set(row, new Map(values));
+  }
+  for (const sense of entry.sense || []) {
+    const open = expanded.get(sense.$?.id);
+    if (open !== undefined) expandedSenses.set(sense, open);
+  }
+  state.current = next;
+  updateDirty(entry, state);
+  renderEntryForm();
+  updateUndoStatus();
+  onChange?.();
+}
+
+function stepHistory(redo: boolean) {
+  if (!selectedEntry || !history) return;
+  const next = (redo ? history.future : history.past).pop();
+  if (!next) return;
+  (redo ? history.past : history.future).push(history.current);
+  restoreSnapshot(selectedEntry, history, next);
+}
+
+function handleHistoryShortcut(event: KeyboardEvent) {
+  if (!selectedEntry || event.defaultPrevented || event.isComposing || event.altKey ||
+      !(event.ctrlKey || event.metaKey)) return;
+  const key = event.key.toLowerCase();
+  if (key !== "z" && !(event.ctrlKey && key === "y")) return;
+  const target = event.target as HTMLElement;
+  if (target !== document.body && !target.closest("#editorPanel")) return;
+  if (document.querySelector("dialog[open], .dialog-overlay:not(.hidden)")) return;
+  event.preventDefault();
+  const controls = () => Array.from(refs.entryDetails!.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"));
+  const index = controls().findIndex(input => input === target);
+  const caret = index >= 0 ? (target as HTMLInputElement).selectionStart : null;
+  stepHistory(key === "y" || event.shiftKey);
+  if (index >= 0) {
+    const input = controls()[index];
+    input?.focus({ preventScroll: true });
+    if (input && caret !== null) input.setSelectionRange(caret, caret);
+  }
+}
+
+async function handleDiscardChanges() {
+  const entry = selectedEntry;
+  const state = history;
+  if (!entry || !state || !changedEntries.has(entry)) return;
+  const before = state.current;
+  const baseline = state.baseline;
+  if (!await confirmChange("Revert entry?", "Discard all unsaved edits to this entry?", "Revert Entry")) return;
+  if (entry !== selectedEntry || state !== history || state.current !== before || state.baseline !== baseline) return;
+  state.past = [];
+  state.future = [];
+  restoreSnapshot(entry, state, baseline);
 }
 
 export function clear() {
   selectedEntry = null;
+  history = null;
+  lastTypingTarget = null;
+  updateUndoStatus();
   if (refs.emptySelection) refs.emptySelection.classList.remove("hidden");
   if (refs.entryDetails) refs.entryDetails.classList.add("hidden");
   if (refs.entryHeaderBar) refs.entryHeaderBar.classList.add("hidden");
@@ -826,6 +1030,9 @@ function handleAddSenseField(senseIndex: number, field: string) {
   markChanged();
 }
 
+// Keep the edited sense visible when an add/remove action refreshes the form.
+let expandedSenses = new WeakMap<LexiconSense, boolean>();
+
 function handleAddSense() {
   if (!selectedEntry) return;
   const order = selectedEntry.sense
@@ -843,8 +1050,14 @@ function handleAddSense() {
   };
   if (!selectedEntry.sense) selectedEntry.sense = [];
   selectedEntry.sense.push(newSense);
+  expandedSenses.set(newSense, true);
   renderEntryForm();
   markChanged();
+}
+
+// Avoid creating empty optional fields while editing an unrelated control.
+function updateFirstText(target: LexiconEntry | LexiconSense, key: string, value: string) {
+  if (getFirstElanText(target[key]) !== value) setFirstElanText(target, key, value);
 }
 
 function updateEntryFromForm() {
@@ -853,8 +1066,8 @@ function updateEntryFromForm() {
   const lexicalUnitInput = refs.lexicalUnitInput as HTMLInputElement;
   const morphTypeInput = refs.morphTypeInput as HTMLInputElement;
 
-  setFirstElanText(selectedEntry, "lexical-unit", lexicalUnitInput.value);
-  setFirstElanText(selectedEntry, "morph-type", morphTypeInput.value);
+  updateFirstText(selectedEntry, "lexical-unit", lexicalUnitInput.value);
+  updateFirstText(selectedEntry, "morph-type", morphTypeInput.value);
 
   // Update custom entry fields (standard and field@name) not tied to senses
   refs.entryDetails
@@ -874,7 +1087,7 @@ function updateEntryFromForm() {
           setNamedFieldText(selectedEntry!, nameAttr, input.value);
         }
       } else {
-        setFirstElanText(selectedEntry!, fieldName, input.value);
+        updateFirstText(selectedEntry!, fieldName, input.value);
       }
     });
 
@@ -884,7 +1097,7 @@ function updateEntryFromForm() {
     if (!selectedEntry?.sense) return;
     const gci = senseEl.querySelector(".grammatical-category") as HTMLInputElement;
     if (!selectedEntry.sense[index]) return;
-    setFirstElanText(
+    updateFirstText(
       selectedEntry.sense[index],
       "grammatical-category",
       gci ? gci.value : ""
@@ -910,7 +1123,7 @@ function updateEntryFromForm() {
             setNamedFieldText(target, nameAttr, input.value);
           }
         } else {
-          setFirstElanText(
+          updateFirstText(
             selectedEntry.sense[index],
             fieldName,
             input.value
@@ -1194,6 +1407,7 @@ function renderCustomEntryFields() {
       input.type = "text";
       input.id = id;
       input.className = "custom-field-input";
+      input.placeholder = " ";
       input.dataset.fieldName = fieldName;
       if (customName) input.dataset.customName = customName;
       input.value = value || "";
@@ -1250,6 +1464,7 @@ function appendNativeExamples(parent: HTMLElement, sense: LexiconSense) {
     const control = document.createElement("button");
     control.type = "button";
     control.className = `button ${style} small`;
+    control.title = label;
     control.textContent = label;
     control.onclick = action;
     return control;
@@ -1287,11 +1502,21 @@ function appendNativeExamples(parent: HTMLElement, sense: LexiconSense) {
 
       const group = document.createElement("fieldset");
       const legend = document.createElement("legend");
-      legend.textContent = `Example ${index + 1}`;
+      const title = `Example ${index + 1}`;
+      const caption = document.createElement("span");
+      caption.textContent = title;
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "outline-caption";
+      toggle.textContent = title;
+      bindDisclosure(toggle);
+      legend.appendChild(caption);
+      legend.appendChild(toggle);
       group.appendChild(legend);
       const label = document.createElement("label");
       label.textContent = "Text";
       const input = document.createElement("textarea");
+      input.placeholder = " ";
       input.value = getFirstElanText(example.text);
       input.oninput = () => {
         setFirstElanText(example, "text", input.value);
@@ -1369,6 +1594,7 @@ function renderCustomSenseFields(
     const input = document.createElement("input");
     input.type = "text";
     input.className = "custom-field-input";
+    input.placeholder = " ";
     input.dataset.fieldName = fieldName;
     input.dataset.senseIndex = String(senseIndex);
 
@@ -1404,6 +1630,7 @@ function renderCustomSenseFields(
     const input = document.createElement("input");
     input.type = "text";
     input.className = "custom-field-input";
+    input.placeholder = " ";
     input.dataset.fieldName = key;
     input.dataset.senseIndex = String(senseIndex);
     input.value = getFirstElanText(sense[key]);
@@ -1440,6 +1667,7 @@ function renderCustomSenseFields(
       const input = document.createElement("input");
       input.type = "text";
       input.className = "custom-field-input";
+      input.placeholder = " ";
       input.dataset.fieldName = "field";
       input.dataset.customName = fieldName;
       input.dataset.senseIndex = String(senseIndex);
@@ -1570,6 +1798,8 @@ function renderEntryForm() {
     removeButton.type = "button";
     removeButton.textContent = "Remove";
     removeButton.className = "button danger small sense-remove-btn";
+    removeButton.title = `Remove sense ${index + 1}`;
+    removeButton.setAttribute("aria-label", removeButton.title);
     removeButton.disabled = (selectedEntry!.sense || []).length <= 1;
     removeButton.onclick = () => {
       selectedEntry!.sense = (selectedEntry!.sense || []).filter(
@@ -1586,7 +1816,7 @@ function renderEntryForm() {
     const senseBody = document.createElement("div");
     senseBody.className = "sense-body";
 
-    const expandedByDefault = index === 0;
+    const expandedByDefault = expandedSenses.get(sense) ?? (index === 0);
     if (!expandedByDefault) {
       senseBody.hidden = true;
       senseHeader.classList.add("collapsed");
@@ -1597,6 +1827,7 @@ function renderEntryForm() {
 
     const toggleSense = () => {
       const isHidden = senseBody.hidden;
+      expandedSenses.set(sense, isHidden);
       senseBody.hidden = !isHidden;
       senseHeader.classList.toggle("collapsed", !isHidden);
       senseHeader.setAttribute(
@@ -1611,7 +1842,7 @@ function renderEntryForm() {
       toggleSense();
     });
     senseHeader.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (e.key === "Enter" || e.key === " ") {
+      if (e.target === senseHeader && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault();
         toggleSense();
       }
@@ -1635,6 +1866,7 @@ function renderEntryForm() {
     grammaticalCategoryLabel.title = "Grammatical Category";
     const grammaticalCategoryInput = document.createElement("input");
     grammaticalCategoryInput.type = "text";
+    grammaticalCategoryInput.placeholder = " ";
     grammaticalCategoryInput.className = "grammatical-category";
     grammaticalCategoryInput.value =
       getFirstElanText(sense["grammatical-category"]);
@@ -1646,6 +1878,9 @@ function renderEntryForm() {
     grammaticalCategoryGroup.appendChild(grammaticalCategoryLabel);
     grammaticalCategoryGroup.appendChild(grammaticalCategoryInput);
     senseBody.appendChild(grammaticalCategoryGroup);
+    senseBody.addEventListener("input", () => {
+      summary.textContent = buildSenseSummary(sense);
+    });
 
     // Gloss (XSD: minOccurs=1, maxOccurs=unbounded)
     appendMultiFieldSection(
@@ -1723,24 +1958,16 @@ function renderEntryForm() {
 }
 
 export function load(entry: LexiconEntry | null) {
+  expandedSenses = new WeakMap();
+  $("entryToggle")?.setAttribute("aria-expanded", "true");
   selectedEntry = entry || null;
   if (!selectedEntry) {
     clear();
     return;
   }
 
-  // Deep copy for discard functionality
-  originalEntry = JSON.stringify(selectedEntry);
-
-  // Reset status UI
-  const hasDraft = hasMetadataDraft(selectedEntry);
-  if (refs.entryStatus) {
-    refs.entryStatus.textContent = hasDraft ? "Modified" : "No changes";
-    refs.entryStatus.classList.toggle("modified", hasDraft);
-  }
-  if (refs.discardChangesBtn) {
-    (refs.discardChangesBtn as HTMLButtonElement).disabled = !hasDraft;
-  }
-
+  lastTypingTarget = null;
+  history = histories.get(selectedEntry) ?? startHistory(selectedEntry);
+  updateUndoStatus();
   renderEntryForm();
 }

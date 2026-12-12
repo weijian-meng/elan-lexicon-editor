@@ -1,8 +1,8 @@
 // Use an HTML dialog: browser confirm() is not reliable in desktop webviews.
 export function confirmDelete(entryName: string): Promise<boolean> {
   const message = entryName
-    ? `Delete “${entryName}”? This change is written to the file when you save.`
-    : "Delete this entry? This change is written to the file when you save.";
+    ? `Delete “${entryName}”? You can undo this deletion until you save or close the file.`
+    : "Delete this entry? You can undo this deletion until you save or close the file.";
   return confirmChange("Delete entry?", message, "Delete");
 }
 

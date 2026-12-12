@@ -133,8 +133,7 @@ fn write_element<W: std::io::Write>(
                 writer.write_event(Event::Start(elem.borrow()))?;
 
                 if let Some(Value::String(text)) = map.get(TEXT_KEY) {
-                    writer
-                        .write_event(Event::Text(BytesText::from_escaped(partial_escape(text))))?;
+                    write_text(writer, text)?;
                 } else if map.is_empty() {
                     writer.write_event(Event::Text(BytesText::new("")))?;
                 }
@@ -163,7 +162,7 @@ fn write_element<W: std::io::Write>(
         Value::String(text) => {
             let elem = BytesStart::new(name);
             writer.write_event(Event::Start(elem.borrow()))?;
-            writer.write_event(Event::Text(BytesText::from_escaped(partial_escape(text))))?;
+            write_text(writer, text)?;
             writer.write_event(Event::End(BytesEnd::new(name)))?;
         }
         Value::Null => {
@@ -174,11 +173,25 @@ fn write_element<W: std::io::Write>(
             let text = value.to_string();
             let elem = BytesStart::new(name);
             writer.write_event(Event::Start(elem.borrow()))?;
-            writer.write_event(Event::Text(BytesText::from_escaped(partial_escape(&text))))?;
+            write_text(writer, &text)?;
             writer.write_event(Event::End(BytesEnd::new(name)))?;
         }
     }
 
+    Ok(())
+}
+
+// Escape user text first so a literal "&#10;" stays literal. Only encode
+// character data here, never the indentation produced by the XML writer.
+fn write_text<W: std::io::Write>(writer: &mut Writer<W>, text: &str) -> Result<(), XmlError> {
+    let mut escaped = partial_escape(text);
+    if escaped.contains('\n') {
+        escaped = escaped.replace('\n', "&#10;").into();
+    }
+    if escaped.contains('\r') {
+        escaped = escaped.replace('\r', "&#13;").into();
+    }
+    writer.write_event(Event::Text(BytesText::from_escaped(escaped)))?;
     Ok(())
 }
 
@@ -251,6 +264,29 @@ mod tests {
             json!({"root": {"note": " leading & middle trailing ", "empty": " "}})
         );
         assert_eq!(parse_xml(&build_xml(&parsed).unwrap()).unwrap(), parsed);
+    }
+
+    #[test]
+    fn encodes_line_breaks_only_in_element_text() {
+        let original = concat!(
+            "<example>\r\n",
+            "    <text>first &amp; &lt;second&gt;\r\n\n  तेस्रो &amp;#10;</text>\r\n",
+            "    <translation lang=\"en\">\nleading&#13;trailing\n</translation>\r\n",
+            "</example>"
+        );
+        let parsed = parse_xml(original).unwrap();
+        let written = build_xml(&parsed).unwrap();
+        assert!(
+            written.ends_with(concat!(
+                "<example>\n",
+                "    <text>first &amp; &lt;second&gt;&#10;&#10;  तेस्रो &amp;#10;</text>\n",
+                "    <translation lang=\"en\">&#10;leading&#13;trailing&#10;</translation>\n",
+                "</example>\n"
+            )),
+            "{written}"
+        );
+        assert_eq!(parse_xml(&written).unwrap(), parsed);
+        assert_eq!(build_xml(&parse_xml(&written).unwrap()).unwrap(), written);
     }
 
     #[test]

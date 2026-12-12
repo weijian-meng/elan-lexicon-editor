@@ -11,7 +11,7 @@ type Lexicon = {
   entry?: LexiconEntry[];
 };
 
-type SourceType = "disk" | "head" | "working";
+type SourceType = "empty" | "disk" | "head" | "working";
 type Source = { type: "object"; data: { lexicon: Lexicon } }
   | { type: "disk"; path: string }
   | { type: "git"; path: string; rev: string };
@@ -113,6 +113,7 @@ function objectSource(lexicon: Lexicon): Source {
 }
 
 function makeSource(type: SourceType, lexicon: Lexicon, path: string | null): Source {
+  if (type === "empty") return objectSource({ entry: [] });
   if (type === "working") return objectSource(lexicon);
   if (!path) throw new Error("Save or open a lexicon file before comparing with Last Saved or Last Commit.");
   if (type === "disk") return { type: "disk", path };
@@ -160,7 +161,8 @@ async function runComparison() {
     const after = makeSource(right.type, lexicon, session.path);
     if (canRestore(session)) {
       // Keep the exact, unnormalized baseline displayed by the comparison.
-      const source = await invoke<{ lexicon: Lexicon }>("get_lexicon_from_source", { source: before });
+      const source = before.type === "object" ? before.data
+        : await invoke<{ lexicon: Lexicon }>("get_lexicon_from_source", { source: before });
       if (comparison !== session) return;
       if (!isCurrent(session)) throw new Error("The working lexicon changed. Run the comparison again.");
       session.baseline = source.lexicon;
@@ -350,7 +352,29 @@ function restoreFieldsDefaults() {
   renderFieldsDialog(entry, sense);
 }
 
+export function showUnsavedChanges() {
+  show();
+  ($("diffLeftSource") as HTMLSelectElement).value = getCurrentFile() ? "disk" : "empty";
+  ($("diffRightSource") as HTMLSelectElement).value = "working";
+  void runComparison();
+}
+
 export function show() {
+  const left = $("diffLeftSource") as HTMLSelectElement;
+  const right = $("diffRightSource") as HTMLSelectElement;
+  const hasFile = !!getCurrentFile();
+  for (const select of [left, right]) {
+    for (const option of Array.from(select.options)) {
+      if (option.value === "empty") option.hidden = option.disabled = hasFile;
+      if (option.value === "disk" || option.value === "head") option.disabled = !hasFile;
+    }
+  }
+  if (!hasFile) {
+    left.value = "empty";
+    right.value = "working";
+  } else if (left.value === "empty") {
+    left.value = "disk";
+  }
   const dlg = $("diffDialog");
   if (dlg) dlg.classList.remove("hidden");
 }

@@ -2,6 +2,19 @@
 
 import * as LexiconTable from "./LexiconTable";
 
+type Attachments = ReturnType<typeof import("./EntryEditor").getFieldAttachments>;
+
+const EDITOR_VIEW_KEY = "entryEditorView";
+const DEFAULT_EDITOR_VIEW = "legacy";
+let editorViewEl: HTMLSelectElement | null = null;
+
+function applyEditorView(value: string) {
+  const root = document.documentElement;
+  if (value === "tree" || value === "hybrid") root.dataset.editorView = value;
+  else delete root.dataset.editorView;
+  document.getElementById("entryToggle")?.setAttribute("aria-expanded", "true");
+}
+
 const TEXT_SIZE_KEY = "lexiconTextSize";
 const DEFAULT_TEXT_SIZE = "100";
 let textSize = DEFAULT_TEXT_SIZE;
@@ -22,6 +35,17 @@ let tabButtons: HTMLElement[] = [];
 let tabSections = new Map<string, HTMLElement>();
 let columnCheckboxes = new Map<string, HTMLInputElement>();
 let isInitialized = false;
+const branches: { toggle: HTMLInputElement; children: HTMLInputElement[]; count: HTMLElement; group: boolean }[] = [];
+
+function updateViewHint() {
+  const hint = document.getElementById("editorViewHint");
+  if (!hint) return;
+  hint.textContent = editorViewEl?.value === "tree"
+    ? "Follow the branches from the entry to its senses and nested fields."
+    : editorViewEl?.value === "hybrid"
+      ? "Each sense has its own card. Lines connect nested fields to their parents."
+      : "Show the original editor with separate cards for field groups.";
+}
 let onApplyCallback:
   | ((config: { columns: string[]; expandMultiValue: boolean }) => void)
   | null = null;
@@ -35,6 +59,7 @@ export function init(options?: DisplayOptionsConfig) {
   expandToggleEl = document.getElementById(
     "displayExpandToggle"
   ) as HTMLInputElement;
+  editorViewEl = document.querySelector<HTMLSelectElement>("#displayEditorView");
   textSizeEl = document.querySelector<HTMLSelectElement>("#displayTextSize");
   cancelBtn = document.getElementById("displayOptionsCancelBtn");
   applyBtn = document.getElementById("displayOptionsApplyBtn");
@@ -57,6 +82,7 @@ export function init(options?: DisplayOptionsConfig) {
     options && typeof options.onApply === "function" ? options.onApply : null;
 
   try {
+    applyEditorView(localStorage.getItem(EDITOR_VIEW_KEY) || DEFAULT_EDITOR_VIEW);
     const savedSize = localStorage.getItem(TEXT_SIZE_KEY);
     if (savedSize && Array.from(textSizeEl.options).some(option => option.value === savedSize)) {
       applyTextSize(savedSize);
@@ -78,6 +104,7 @@ export function init(options?: DisplayOptionsConfig) {
     button.addEventListener("click", () => activateTab(tabName));
   });
 
+  editorViewEl?.addEventListener("change", updateViewHint);
   cancelBtn.addEventListener("click", hide);
   restoreBtn.addEventListener("click", handleRestoreDefaults);
   applyBtn.addEventListener("click", handleApply);
@@ -86,13 +113,16 @@ export function init(options?: DisplayOptionsConfig) {
   isInitialized = true;
 }
 
-export function show() {
+export function show(attachments: Attachments = new Map()) {
   if (!isInitialized) init();
   if (!dialogEl) return;
 
-  renderColumns();
+  renderColumns(attachments);
   syncFromCurrentConfig();
+  updateColumnState();
+  if (editorViewEl) editorViewEl.value = document.documentElement.dataset.editorView || DEFAULT_EDITOR_VIEW;
   if (textSizeEl) textSizeEl.value = textSize;
+  updateViewHint();
   activateTab("displayColumns");
   if (errorEl) errorEl.style.display = "none";
 
@@ -127,6 +157,7 @@ function applyTextSize(size: string) {
 function handleApply() {
   const selectedColumns = getSelectedColumns();
   if (selectedColumns.length === 0) {
+    activateTab("displayColumns");
     if (errorEl) errorEl.style.display = "block";
     return;
   }
@@ -134,6 +165,16 @@ function handleApply() {
   if (errorEl) errorEl.style.display = "none";
 
   const expand = !!(expandToggleEl && expandToggleEl.checked);
+  const nextView = editorViewEl?.value || DEFAULT_EDITOR_VIEW;
+  if (nextView !== (document.documentElement.dataset.editorView || DEFAULT_EDITOR_VIEW)) {
+    applyEditorView(nextView);
+    try {
+      if (nextView === DEFAULT_EDITOR_VIEW) localStorage.removeItem(EDITOR_VIEW_KEY);
+      else localStorage.setItem(EDITOR_VIEW_KEY, nextView);
+    } catch (error) {
+      console.warn("Could not save entry editor view.", error);
+    }
+  }
   const nextTextSize = textSizeEl?.value || DEFAULT_TEXT_SIZE;
   if (nextTextSize !== textSize) {
     applyTextSize(nextTextSize);
@@ -160,6 +201,7 @@ function handleApply() {
 }
 
 function handleRestoreDefaults() {
+  if (editorViewEl) editorViewEl.value = DEFAULT_EDITOR_VIEW;
   if (textSizeEl) textSizeEl.value = DEFAULT_TEXT_SIZE;
 
   const available = getAvailableColumns();
@@ -172,6 +214,8 @@ function handleRestoreDefaults() {
     }
   });
 
+  updateViewHint();
+  updateColumnState();
   if (expandToggleEl) {
     expandToggleEl.checked = false;
   }
@@ -191,32 +235,117 @@ function getSelectedColumns() {
   return selected;
 }
 
-function renderColumns() {
+interface ColumnNode {
+  label: string;
+  id?: string;
+  children: ColumnNode[];
+}
+
+const nativeLabels = new Map([
+  ["entry:phonetic", "Phonetic"], ["entry:note", "Note"],
+  ["entry:dateCreated", "Date created"], ["entry:dateModified", "Date modified"],
+  ["sense:definition", "Definition"], ["sense:internal-note", "Internal note"],
+  ["sense:comment", "Comment"], ["sense:order", "Sense order"],
+  ["sense:example:text", "Text"], ["sense:example:translation", "Translations"],
+]);
+
+function columnTree(attachments: Attachments) {
+  const entry: ColumnNode = { label: "Entry", children: [] };
+  const sense: ColumnNode = { label: "Sense", children: [] };
+  const examples: ColumnNode = { label: "Examples", children: [] };
+  const columns = getAvailableColumns();
+  const nodes = new Map<string, ColumnNode>();
+  for (const column of columns) {
+    const label = nativeLabels.get(column.id) || column.fieldName || column.label;
+    nodes.set(column.id, { id: column.id, label, children: [] });
+  }
+  for (const column of columns) {
+    let parent = column.scope === "sense" ? sense : entry;
+    if (column.exampleChild) parent = examples;
+    else if (parent === entry && column.fieldName) {
+      const attachment = attachments.get(column.fieldName);
+      const target = attachment?.parent;
+      if (attachment) nodes.get(column.id)!.label = attachment.label;
+      if (target === "variant") parent = nodes.get("variants") || entry;
+      if (target === "phonetic") parent = nodes.get("entry:phonetic") || entry;
+    }
+    parent.children.push(nodes.get(column.id)!);
+  }
+  if (examples.children.length) sense.children.push(examples);
+  return [entry, sense].filter(node => node.children.length);
+}
+
+function renderColumns(attachments: Attachments) {
   if (!columnsListEl) return;
-
-  const available = getAvailableColumns();
-  columnCheckboxes = new Map();
+  columnCheckboxes.clear();
+  branches.length = 0;
   columnsListEl.innerHTML = "";
+  columnsListEl.scrollTop = 0;
+  for (const node of columnTree(attachments)) renderNode(columnsListEl, node);
+}
 
-  available.forEach((column) => {
-    const label = document.createElement("label");
-    label.setAttribute("for", `display_column_${column.id}`);
+// Return only real column inputs so grouping controls never enter the sidecar.
+function renderNode(container: HTMLElement, node: ColumnNode): HTMLInputElement[] {
+  const item = document.createElement("div");
+  item.className = "column-node";
+  const row = document.createElement("div");
+  row.className = "column-row";
+  const label = document.createElement("label");
+  const toggle = document.createElement("input");
+  toggle.type = "checkbox";
+  if (node.id) {
+    columnCheckboxes.set(node.id, toggle);
+    toggle.dataset.columnId = node.id;
+  }
+  const caption = document.createElement("span");
+  caption.textContent = node.label;
+  label.appendChild(toggle);
+  label.appendChild(caption);
+  item.appendChild(row);
+  container.appendChild(item);
 
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.id = `display_column_${column.id}`;
-    checkbox.value = column.id;
-    checkbox.dataset.columnId = column.id;
-
-    const text = document.createElement("span");
-    text.textContent = column.label;
-
-    label.appendChild(checkbox);
-    label.appendChild(text);
-    columnsListEl!.appendChild(label);
-
-    columnCheckboxes.set(column.id, checkbox);
+  const children: HTMLInputElement[] = [];
+  if (node.children.length) {
+    const list = document.createElement("div");
+    list.className = "column-children";
+    const disclosure = document.createElement("button");
+    disclosure.type = "button";
+    disclosure.setAttribute("aria-label", node.label);
+    disclosure.setAttribute("aria-expanded", "true");
+    disclosure.addEventListener("click", () => {
+      list.hidden = !list.hidden;
+      disclosure.setAttribute("aria-expanded", String(!list.hidden));
+    });
+    row.appendChild(disclosure);
+    item.appendChild(list);
+    const count = document.createElement("span");
+    count.className = "column-count";
+    label.appendChild(count);
+    for (const child of node.children) children.push(...renderNode(list, child));
+    branches.push({ toggle, children, count, group: !node.id });
+  }
+  row.appendChild(label);
+  toggle.addEventListener("change", () => {
+    for (const child of children) child.checked = toggle.checked;
+    updateColumnState();
   });
+  return node.id ? [toggle, ...children] : children;
+}
+
+function updateColumnState() {
+  for (const { toggle, children, count, group } of branches) {
+    const selected = children.filter(input => input.checked).length;
+    count.textContent = selected + " / " + children.length;
+    // Variants and phonetic have their own selectable columns.
+    if (group) {
+      toggle.checked = selected === children.length;
+      toggle.indeterminate = selected > 0 && !toggle.checked;
+    }
+  }
+  const selected = Array.from(columnCheckboxes.values()).filter(input => input.checked).length;
+  const total = document.getElementById("displayColumnCount");
+  if (total) total.textContent = selected + " of " + columnCheckboxes.size;
+  if (selected && errorEl) errorEl.style.display = "none";
 }
 
 function syncFromCurrentConfig() {

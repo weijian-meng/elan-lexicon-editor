@@ -76,6 +76,7 @@
                     <button class="button" id="displayOptionsBtn" title="Display Options">Options</button>
                     <button class="button" id="addEntryBtn" title="Add Entry">Add</button>
                     <button class="button danger" id="removeEntryBtn" title="Delete Selected Entry">Delete</button>
+                    <button class="button hidden" id="undoDeleteBtn" title="Restore the last deleted entry">Undo Delete</button>
                 </div>
             </div>
 
@@ -91,7 +92,7 @@
                 tabindex="0"
             ></div>
 
-            <div class="panel">
+            <div class="panel" id="editorPanel">
                 <div id="entryHeaderBar" class="entry-header hidden">
                     <div class="entry-header-left">
                         <h2 id="entryHeaderTitle">Entry Details</h2>
@@ -105,51 +106,74 @@
                         </div>
 
                         <div id="entryDetails" class="hidden">
-                            <div class="section-label">Entry</div>
-                            <div class="entry-core-grid">
-                                <div class="form-group">
-                                    <label for="lexicalUnit">Lexical Unit</label>
-                                    <input type="text" id="lexicalUnit" />
+                            <div class="entry-block">
+                                <button type="button" id="entryToggle" aria-expanded="true">Entry</button>
+                                <div class="section-label">Entry</div>
+                                <div class="entry-core-grid">
+                                    <div class="form-group">
+                                        <label for="lexicalUnit">Lexical Unit</label>
+                                        <input type="text" id="lexicalUnit" placeholder=" " />
+                                    </div>
+
+                                    <div class="form-group">
+                                        <label for="morphType">Morph Type</label>
+                                        <input type="text" id="morphType" placeholder=" " />
+                                    </div>
                                 </div>
 
-                                <div class="form-group">
-                                    <label for="morphType">Morph Type</label>
-                                    <input type="text" id="morphType" />
+                                <div class="variants-section">
+                                    <div class="section-header">
+                                        <div class="section-label">Variants</div>
+                                        <button class="button secondary small" id="addVariantBtn" title="Add Variant">Add Variant</button>
+                                    </div>
+                                    <div id="variantsContainer" class="variants-list">
+                                        <!-- Variants will be added here -->
+                                    </div>
                                 </div>
-                            </div>
 
-                            <div class="variants-section">
-                                <div class="section-header">
-                                    <div class="section-label">Variants</div>
-                                    <button class="button secondary small" id="addVariantBtn">Add Variant</button>
+                                <div class="phonetic-section optional-section">
+                                    <div class="section-header">
+                                        <div class="section-label">Phonetic</div>
+                                        <button class="button secondary small" id="addPhoneticBtn" title="Add Phonetic">Add Phonetic</button>
+                                    </div>
+                                    <div id="phoneticContainer" class="phonetic-list">
+                                        <!-- Phonetic values will be added here -->
+                                    </div>
                                 </div>
-                                <div id="variantsContainer" class="variants-list">
-                                    <!-- Variants will be added here -->
-                                </div>
-                            </div>
 
-                            <div class="phonetic-section optional-section">
-                                <div class="section-header">
-                                    <div class="section-label">Phonetic</div>
-                                    <button class="button secondary small" id="addPhoneticBtn">Add Phonetic</button>
+                                <div class="note-section optional-section">
+                                    <div class="section-header">
+                                        <div class="section-label">Note</div>
+                                        <button class="button secondary small" id="addNoteBtn" title="Add Note">Add Note</button>
+                                    </div>
+                                    <div id="noteContainer" class="note-list">
+                                        <!-- Note values will be added here -->
+                                    </div>
                                 </div>
-                                <div id="phoneticContainer" class="phonetic-list">
-                                    <!-- Phonetic values will be added here -->
-                                </div>
-                            </div>
 
-                            <div class="note-section optional-section">
-                                <div class="section-header">
-                                    <div class="section-label">Note</div>
-                                    <button class="button secondary small" id="addNoteBtn">Add Note</button>
+                                <div id="entryCustomFieldsContainer" class="entry-custom-fields">
+                                    <!-- Entry-level custom fields inserted here -->
                                 </div>
-                                <div id="noteContainer" class="note-list">
-                                    <!-- Note values will be added here -->
-                                </div>
-                            </div>
 
-                            <div id="entryCustomFieldsContainer" class="entry-custom-fields">
-                                <!-- Entry-level custom fields inserted here -->
+                                <details class="metadata-details">
+                                    <summary>Entry metadata</summary>
+                                    <div class="metadata-grid">
+                                        <div class="form-group">
+                                            <label>Date Created</label>
+                                            <input type="text" id="dateCreated" disabled />
+                                        </div>
+
+                                        <div class="form-group">
+                                            <label>Date Modified</label>
+                                            <input type="text" id="dateModified" disabled />
+                                        </div>
+
+                                        <div class="form-group full-span">
+                                            <label>ID</label>
+                                            <input type="text" id="entryId" disabled />
+                                        </div>
+                                    </div>
+                                </details>
                             </div>
 
                             <div class="senses-section">
@@ -161,31 +185,13 @@
                                     <!-- Senses will be added here -->
                                 </div>
                             </div>
-
-                            <details class="metadata-details">
-                                <summary>Entry metadata</summary>
-                                <div class="metadata-grid">
-                                    <div class="form-group">
-                                        <label>Date Created</label>
-                                        <input type="text" id="dateCreated" disabled />
-                                    </div>
-
-                                    <div class="form-group">
-                                        <label>Date Modified</label>
-                                        <input type="text" id="dateModified" disabled />
-                                    </div>
-
-                                    <div class="form-group full-span">
-                                        <label>ID</label>
-                                        <input type="text" id="entryId" disabled />
-                                    </div>
-                                </div>
-                            </details>
                         </div>
                     </div>
                 </div>
                 <div class="panel-footer">
-                    <button class="button" id="discardChangesBtn" disabled title="Discard all changes to this entry">Undo</button>
+                    <button class="button" id="undoEntryBtn" disabled title="Undo the last entry edit">Undo</button>
+                    <button class="button" id="redoEntryBtn" disabled title="Redo the last entry edit">Redo</button>
+                    <button class="button" id="discardChangesBtn" disabled title="Discard all unsaved edits to this entry">Revert Entry</button>
                 </div>
             </div>
         </div>
@@ -284,20 +290,34 @@
                 <h2>Display Options</h2>
             </div>
             <div class="config-tabs">
-                <button class="config-tab active" data-tab="displayColumns">Columns</button>
-                <button class="config-tab" data-tab="displayEntries">Entries</button>
+                <button class="config-tab active" data-tab="displayColumns">Table</button>
+                <button class="config-tab" data-tab="displayEntries">Entry Editor</button>
+                <button class="config-tab" data-tab="displayGeneral">General</button>
             </div>
             <div id="displayColumnsSection" class="config-section active">
-                <div class="form-group">
-                    <label>Select the fields to show in the table</label>
-                    <div id="displayColumnsList" class="display-options-list">
-                        <!-- Column checkboxes populated dynamically -->
-                    </div>
-                    <div id="displayColumnsError" class="display-options-error" style="display: none;">Select at least
-                        one field.</div>
+                <label class="display-options-toggle">
+                    <input type="checkbox" id="displayExpandToggle" />
+                    Show each value on its own line
+                </label>
+                <div class="columns-heading">
+                    <strong>Visible columns</strong>
+                    <span id="displayColumnCount"></span>
                 </div>
+                <div id="displayColumnsError" role="alert" class="display-options-error" style="display: none;">Select at least one column.</div>
+                <div id="displayColumnsList" class="display-options-list"></div>
             </div>
             <div id="displayEntriesSection" class="config-section">
+                <div class="form-group">
+                    <label for="displayEditorView">Entry editor view</label>
+                    <select id="displayEditorView">
+                        <option value="legacy">Cards (legacy)</option>
+                        <option value="tree">Tree</option>
+                        <option value="hybrid">Cards with tree lines</option>
+                    </select>
+                </div>
+                <p class="display-hint" id="editorViewHint"></p>
+            </div>
+            <div id="displayGeneralSection" class="config-section">
                 <div class="form-group">
                     <label for="displayTextSize">Lexicon text size</label>
                     <select id="displayTextSize">
@@ -307,13 +327,7 @@
                         <option value="150">150%</option>
                     </select>
                 </div>
-                <div class="form-group">
-                    <label for="displayExpandToggle">Expand multi-value cells</label>
-                    <div class="display-options-toggle">
-                        <input type="checkbox" id="displayExpandToggle" />
-                        <span class="hint">Show each value on its own line.</span>
-                    </div>
-                </div>
+                <p class="display-hint">Applies to lexicon text in the table, entry editor and Review Changes.</p>
             </div>
             <div class="dialog-footer">
                 <button class="button" id="displayOptionsCancelBtn">Cancel</button>
@@ -324,24 +338,27 @@
         </div>
     </div>
 
-    <!-- Close Confirmation Modal (in-app) -->
-    <div id="closeConfirmModal" class="modal" style="display: none;">
-        <div class="modal-content">
-            <div class="dialog-header">
-                <h3>Unsaved Changes</h3>
-            </div>
-            <div class="dialog-body">
-                <p>You have unsaved changes. What would you like to do?</p>
-            </div>
-            <div class="dialog-footer">
-                <button class="button" id="closeConfirmCancel">Cancel</button>
-                <button class="button" id="closeConfirmDontSave">Don't Save</button>
-                <button class="button primary" id="closeConfirmSave">Save & Close</button>
-            </div>
+    <dialog id="closeConfirmModal" class="delete-confirm-dialog" aria-labelledby="closeConfirmTitle">
+        <div class="dialog-header">
+            <h3 id="closeConfirmTitle">Unsaved Changes</h3>
         </div>
-    </div>
+        <div class="dialog-body">
+            <p>You have unsaved changes. What would you like to do?</p>
+        </div>
+        <form method="dialog" class="dialog-footer">
+            <button class="button" id="closeConfirmReview" value="review">Review Changes</button>
+            <button class="button" id="closeConfirmCancel" value="cancel" autofocus>Cancel</button>
+            <button class="button" id="closeConfirmDontSave" value="discard">Don't Save</button>
+            <button class="button primary" id="closeConfirmSave" value="save">Save &amp; Close</button>
+        </form>
+    </dialog>
 
-    <!-- Diff Dialog -->
+    <dialog id="safetyDialog" class="delete-confirm-dialog" aria-labelledby="safetyTitle">
+        <div class="dialog-header"><h3 id="safetyTitle"></h3></div>
+        <div class="dialog-body"><p id="safetyMessage"></p></div>
+        <form method="dialog" class="dialog-footer"></form>
+    </dialog>
+
     <!-- Diff Dialog -->
     <div id="diffDialog" class="dialog-overlay hidden">
         <div class="dialog dialog-xl dialog-tall">
@@ -353,6 +370,7 @@
                 <div class="diff-toolbar-group">
                     <label class="diff-source-label">Compare:</label>
                     <select id="diffLeftSource" class="custom-field-input diff-source-select">
+                        <option value="empty" hidden disabled>Empty lexicon</option>
                         <option value="disk">Last Saved (disk)</option>
                         <option value="head">Last Commit (git HEAD)</option>
                         <option value="working">Working (in editor)</option>

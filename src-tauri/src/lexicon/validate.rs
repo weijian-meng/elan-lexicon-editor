@@ -1,132 +1,135 @@
-use serde_json::Value;
+use roxmltree::{Document, Node};
+use std::collections::HashMap;
 
-use super::model::{ATTR_PREFIX, TEXT_KEY};
-
-pub fn validate_lexicon_document(document: &Value) -> Result<(), String> {
-    let lexicon = document
-        .get("lexicon")
-        .ok_or_else(|| "Missing lexicon root".to_string())?;
-    validate_lexicon(lexicon)
+// Check the serialized XML, including names and character escaping, before
+// opening it or allowing it to replace a user's file. This is not full XSD validation.
+pub fn parse_document(xml: &str) -> Result<Document<'_>, String> {
+    let doc = Document::parse(xml).map_err(|e| format!("Invalid XML: {e}"))?;
+    let root = doc.root_element();
+    if !root.has_tag_name("lexicon")
+        || root.children().filter(|n| n.has_tag_name("header")).count() != 1
+    {
+        return Err("Expected a lexicon with one header.".into());
+    }
+    Ok(doc)
 }
 
-pub fn validate_lexicon(lexicon: &Value) -> Result<(), String> {
-    let Some(map) = lexicon.as_object() else {
-        return Err("lexicon must be an object".to_string());
-    };
-
-    match map.get("header") {
-        Some(Value::Array(headers)) if !headers.is_empty() => {}
-        Some(_) => return Err("header must be a non-empty array".to_string()),
-        None => return Err("Missing header".to_string()),
+fn register_id<'a>(
+    ids: &mut HashMap<&'a str, String>,
+    node: Node<'a, '_>,
+    label: &str,
+) -> Result<(), String> {
+    let id = node.attribute("id").unwrap_or("");
+    if id.trim().is_empty() || id.chars().any(char::is_whitespace) {
+        return Err(format!("{label} needs an ID without whitespace."));
     }
+    if let Some(first) = ids.insert(id, label.to_string()) {
+        return Err(format!(
+            "Duplicate ID “{id}” in {first} and {label}. Each entry and sense needs a unique ID."
+        ));
+    }
+    Ok(())
+}
 
-    if let Some(entries) = map.get("entry") {
-        let Some(entries) = entries.as_array() else {
-            return Err("entry must be an array".to_string());
-        };
-        for entry in entries {
-            validate_entry(entry)?;
+fn filled(node: Node<'_, '_>, name: &str) -> bool {
+    node.children()
+        .any(|child| child.has_tag_name(name) && !child.text().unwrap_or("").trim().is_empty())
+}
+
+// Incomplete content can be intentional while compiling a lexicon. Only
+// structural errors are fatal. Return one summary for all unfinished entries.
+pub fn check_xml(xml: &str) -> Result<Option<String>, String> {
+    let doc = parse_document(xml)?;
+    let mut ids = HashMap::new();
+    let mut incomplete = Vec::new();
+    for (i, entry) in doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("entry"))
+        .enumerate()
+    {
+        let label = format!("entry {}", i + 1);
+        register_id(&mut ids, entry, &label)?;
+        let name = entry
+            .children()
+            .find(|c| c.has_tag_name("lexical-unit"))
+            .and_then(|c| c.text())
+            .unwrap_or("")
+            .trim();
+        let mut missing = Vec::new();
+        if name.is_empty() {
+            missing.push("lexical unit");
+        }
+        let senses = entry.children().filter(|n| n.has_tag_name("sense"));
+        if senses.clone().next().is_none() {
+            missing.push("sense");
+        }
+        for (j, sense) in senses.enumerate() {
+            let location = format!("{label} ({name}), sense {}", j + 1);
+            register_id(&mut ids, sense, &location)?;
+            if sense
+                .attribute("order")
+                .and_then(|v| v.parse::<i32>().ok())
+                .is_none()
+            {
+                return Err(format!("{location} needs a numeric order."));
+            }
+            if !filled(sense, "grammatical-category") && !missing.contains(&"grammatical category")
+            {
+                missing.push("grammatical category");
+            }
+            if !filled(sense, "gloss") && !missing.contains(&"gloss") {
+                missing.push("gloss");
+            }
+        }
+        if !missing.is_empty() {
+            incomplete.push(format!(
+                "{label} ({}) is missing {}",
+                if name.is_empty() {
+                    entry.attribute("id").unwrap()
+                } else {
+                    name
+                },
+                missing.join(", ")
+            ));
         }
     }
-
-    Ok(())
-}
-
-pub fn validate_entry(entry: &Value) -> Result<(), String> {
-    let Some(map) = entry.as_object() else {
-        return Err("entry must be an object".to_string());
-    };
-
-    match map.get(ATTR_PREFIX).and_then(|attrs| attrs.get("id")) {
-        Some(Value::String(id)) if !id.is_empty() => {}
-        _ => return Err("entry must have a non-empty id attribute".to_string()),
-    }
-
-    if !has_text_list_item(map.get("lexical-unit")) {
-        return Err("entry must have lexical-unit text".to_string());
-    }
-
-    if let Some(senses) = map.get("sense") {
-        let Some(senses) = senses.as_array() else {
-            return Err("sense must be an array".to_string());
-        };
-        for sense in senses {
-            validate_sense(sense)?;
-        }
-    }
-
-    Ok(())
-}
-
-pub fn validate_sense(sense: &Value) -> Result<(), String> {
-    let Some(map) = sense.as_object() else {
-        return Err("sense must be an object".to_string());
-    };
-
-    let attrs = map
-        .get(ATTR_PREFIX)
-        .and_then(|attrs| attrs.as_object())
-        .ok_or_else(|| "sense must have attributes".to_string())?;
-
-    match attrs.get("id") {
-        Some(Value::String(id)) if !id.is_empty() => {}
-        _ => return Err("sense must have a non-empty id attribute".to_string()),
-    }
-
-    match attrs.get("order") {
-        Some(Value::String(order)) if !order.is_empty() => {}
-        _ => return Err("sense must have a non-empty order attribute".to_string()),
-    }
-
-    if !has_text_list_item(map.get("grammatical-category")) {
-        return Err("sense must have grammatical-category text".to_string());
-    }
-
-    if !has_text_list_item(map.get("gloss")) {
-        return Err("sense must have gloss text".to_string());
-    }
-
-    Ok(())
-}
-
-fn has_text_list_item(value: Option<&Value>) -> bool {
-    let Some(value) = value else {
-        return false;
-    };
-
-    let first = match value {
-        Value::Array(items) => items.first(),
-        value => Some(value),
-    };
-
-    match first {
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Object(map)) => map
-            .get(TEXT_KEY)
-            .and_then(|value| value.as_str())
-            .map(|text| !text.is_empty())
-            .unwrap_or(false),
-        _ => false,
-    }
+    Ok(incomplete.first().map(|first| {
+        format!(
+            "Incomplete entries: {}. For example, {first}. Save anyway?",
+            incomplete.len()
+        )
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexicon::parse_xml;
+    const SAMPLE: &str = r#"<lexicon><header><name>n</name></header><entry id="e1"><lexical-unit>foo</lexical-unit><sense id="s1" order="1"><grammatical-category>n</grammatical-category><gloss>foo</gloss></sense></entry></lexicon>"#;
 
     #[test]
     fn accepts_representative_lexicon_shape() {
-        let xml = r#"<lexicon><header><name>n</name><language>x</language></header><entry id="e1"><lexical-unit>foo</lexical-unit><sense id="s1" order="1"><grammatical-category>n</grammatical-category><gloss>foo</gloss></sense></entry></lexicon>"#;
-        let parsed = parse_xml(xml).unwrap();
-        validate_lexicon_document(&parsed).unwrap();
+        assert_eq!(check_xml(SAMPLE), Ok(None));
+        assert!(check_xml(&SAMPLE.replace("<gloss>foo</gloss>", ""))
+            .unwrap()
+            .unwrap()
+            .contains("gloss"));
     }
 
     #[test]
     fn rejects_missing_entry_id() {
-        let xml = r#"<lexicon><header><name>n</name><language>x</language></header><entry><lexical-unit>foo</lexical-unit><sense id="s1" order="1"><grammatical-category>n</grammatical-category><gloss>foo</gloss></sense></entry></lexicon>"#;
-        let parsed = parse_xml(xml).unwrap();
-        let err = validate_lexicon_document(&parsed).unwrap_err();
-        assert!(err.contains("entry"));
+        assert!(check_xml(&SAMPLE.replace("id=\"e1\"", ""))
+            .unwrap_err()
+            .contains("entry"));
+    }
+
+    #[test]
+    fn checks_ids_across_entries_and_senses_and_rejects_invalid_xml() {
+        assert!(check_xml(&SAMPLE.replace("s1", "e1"))
+            .unwrap_err()
+            .contains("Duplicate ID"));
+        assert!(check_xml(&SAMPLE.replace("order=\"1\"", "order=\"bad\"")).is_err());
+        assert!(check_xml(&SAMPLE.replace("foo", "\u{1}")).is_err());
+        assert!(check_xml(&SAMPLE.replace("</lexicon>", "<entry id=\"e1\"/></lexicon>")).is_err());
     }
 }

@@ -34,6 +34,45 @@ this file when opening the lexicon; reopen the lexicon after changing it.
 Applying Display Options saves the visible columns and expanded-cell setting in
 the same file under `table`. Lexicons in the same folder share these preferences.
 
+Under **Display Options → Table**, expand Entry or Sense to choose individual
+columns. Checking a parent selects its children. Clear individual children to
+keep just the columns you need. A dash marks a partially selected group.
+**General** controls text size across the app.
+
+In **Display Options → Entry Editor**, choose **Cards (legacy)** for the original
+layout, **Tree** for a continuous outline, or **Cards with tree lines** for
+separate entry and sense cards with connectors for nested fields. The editor
+layout and lexicon text size are saved locally and apply across lexicons.
+New installations use Cards (legacy).
+
+## Saving and recovering work
+
+**Save** checks the generated XML, entry and sense IDs, and sense order before
+writing. Duplicate or missing IDs block saving. **Save Anyway** lets you keep a
+work in progress with missing lexical units, senses, grammatical categories or
+glosses. These checks cover common structural errors and incomplete entries.
+They do not perform full XML Schema validation.
+
+The editor writes a temporary file alongside the destination and replaces the
+destination in one step. Saving through a symbolic link preserves the link.
+If another program changes the original file, the editor detects the conflict
+when you save. **Review Changes** compares against the file on disk when it is
+available. **Save a Copy** switches the editor to a new filename and leaves
+the original alone. Avoid simultaneous writes from multiple programs.
+
+New, Open and Close offer to save, review or discard pending changes.
+Canceling the file picker keeps the current document open.
+
+While editing, the desktop app periodically writes a recovery copy to the
+`recovery` folder in its local application data directory. It contains the
+working lexicon and pending spelling metadata in unencrypted JSON. The most
+recent edits may be missing if the app stops before the next snapshot.
+After an interruption, choose **Recover** to reopen the edits, **Later** to
+keep the copy for another launch, or **Discard** to remove it. Recovery leaves
+the original XML untouched until you save. Undo history is session-only.
+A successful save with no pending changes or an intentional discard clears
+the recovery copy.
+
 ## Prerequisites
 
 - Node.js 18+ (tested with Node 20)
@@ -81,6 +120,48 @@ cargo test -p app   # Runs Rust tests (XML utilities, etc.)
 - `ui/src/ConfigDialog.ts` — header metadata and custom field specs
 - `src-tauri/src/lexicon/` — internal lexicon core boundary for XML parse/build, normalization, diffing, and lightweight validation
 - `src-tauri/src/source.rs` — app-local disk/git/working-object lexicon source resolution
+
+## Change notes
+
+Run these commands from the repository root. They read committed Git history and
+print Markdown. No separate changelog file needs updating.
+
+```sh
+# All unreleased work since the latest version tag, including development changes
+npm run notes
+
+# Changes between any two commits or tags, excluding the first and including the second
+npm run notes -- v0.3.0-beta.10 v0.3.0-beta.11
+
+# Preview the release body for HEAD, even when HEAD is already tagged
+npm run notes -- --release
+```
+
+Write a short [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/)
+subject describing the effect on users. Use `feat:` for additions, `fix:` for
+fixes, and `!` or a `BREAKING CHANGE:` footer for incompatible changes. An
+optional scope identifies the affected area. For example, a single commit
+with two user-visible changes could read
+
+```text
+feat(editor): restore deleted entries from the table
+
+Release-note: fix: Clear the unsaved marker when edits cancel out.
+```
+
+The subject is included automatically. Each optional `Release-note:` line adds
+one more item. Keep these lines in the final commit message when squash merging.
+Older plain-language subjects still appear. Merge commits are skipped.
+Development commits (`build`, `chore`, `ci`, `docs`, `refactor`, `style`, `test`)
+appear in previews but are omitted from releases unless marked as breaking.
+
+GitHub Actions shows a **Change notes** run summary for each branch push and
+pull request. Pushes cover all unreleased commits, while pull requests cover
+only commits unique to that PR. Pushing a version tag matching the package version includes the generated
+notes in the GitHub release. Tags with a prerelease suffix such as
+`v0.4.0-beta.1` or `v0.4.0-rc.1` produce prereleases. A plain version tag
+such as `v0.4.0` produces a regular release. The baseline is the closest
+`v<number>...` tag on the first-parent history, including beta tags.
 
 ## CI
 

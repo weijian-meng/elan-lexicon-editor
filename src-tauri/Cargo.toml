@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.3.0-beta.11"
+version = "0.4.0-beta.1"
 description = "Desktop editor for ELAN-compatible XML lexicon files"
 authors = ["Weijian Meng"]
 license = "MIT"
@@ -29,3 +29,8 @@ anyhow = "1.0"
 rfd = "0.15"
 
 tempfile = "3"
+sha2 = "0.10"
+roxmltree = "0.20"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

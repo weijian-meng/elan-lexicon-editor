@@ -4,7 +4,9 @@
 )]
 
 mod lexicon;
+mod recovery;
 mod source;
+mod storage;
 
 use lexicon::{build_xml, diff_lexicons, new_lexicon, parse_xml, DiffOptions};
 use source::{resolve_source, Source};
@@ -29,11 +31,12 @@ async fn open_file() -> Result<Option<serde_json::Value>, String> {
 
     if let Some(file_handle) = file {
         let path = file_handle.path().to_owned();
-        let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let (content, version) = storage::read(&path).map_err(|e| e.to_string())?;
 
         let path_str = path.to_string_lossy().to_string();
         let res = serde_json::json!({
             "filePath": path_str,
+            "version": version,
             "content": content
         });
         Ok(Some(res))
@@ -44,6 +47,7 @@ async fn open_file() -> Result<Option<serde_json::Value>, String> {
 
 #[tauri::command]
 fn parse_xml_command(content: String) -> Result<serde_json::Value, String> {
+    lexicon::validate::parse_document(&content)?;
     parse_xml(&content).map_err(|e| e.to_string())
 }
 
@@ -70,10 +74,18 @@ async fn save_file_dialog_command() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn save_file_command(file_path: String, content: String) -> Result<bool, String> {
-    fs::write(file_path, content)
-        .map(|_| true)
-        .map_err(|e| e.to_string())
+async fn save_file_command(
+    file_path: String,
+    content: String,
+    expected_version: Option<String>,
+    allow_incomplete: bool,
+) -> Result<storage::SaveResult, String> {
+    storage::save(
+        std::path::Path::new(&file_path),
+        &content,
+        expected_version.as_deref(),
+        allow_incomplete,
+    )
 }
 
 #[tauri::command]
@@ -133,13 +145,49 @@ async fn get_lexicon_from_source(source: Source) -> Result<serde_json::Value, St
     Ok(serde_json::json!({ "lexicon": lex }))
 }
 
+// macOS's predefined Quit invokes terminate: directly, bypassing the
+// CloseRequested handler. Route the menu and Cmd+Q through the main window.
+#[cfg(target_os = "macos")]
+fn application_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let menu = Menu::default(app)?;
+    if let Some(application) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        for (index, item) in application.items()?.iter().enumerate() {
+            if let Some(default) = item.as_predefined_menuitem() {
+                let title = default.text()?;
+                if title == "Quit" || title.starts_with("Quit ") {
+                    let quit = MenuItem::with_id(app, "quit-editor", title, true, Some("Cmd+Q"))?;
+                    application.remove_at(index)?;
+                    application.insert(&quit, index)?;
+                    break;
+                }
+            }
+        }
+    }
+    Ok(menu)
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(application_menu).on_menu_event(|app, event| {
+        use tauri::Manager;
+        if event.id() == "quit-editor" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.close();
+            }
+        }
+    });
+
+    builder
+        .manage(Mutex::new(None::<recovery::Slot>))
         .manage(AppState {
             modified: Mutex::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             open_file,
+            recovery::start_recovery,
+            recovery::write_recovery,
             parse_xml_command,
             build_xml_command,
             create_lexicon_command,

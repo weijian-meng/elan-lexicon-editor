@@ -37,7 +37,7 @@ const desc = {
   recordSeparator: '; ', recordDelimiters: ['[', ']'], kvSeparator: ':',
 };
 
-function harness(entry, parsers = { 'variant-devanagari': desc, 'variant-source': desc }) {
+function harness(entry, parsers = { 'variant-devanagari': desc, 'variant-source': desc }, confirmChange = async () => true) {
   const elements = new Map();
   const alerts = [];
   const context = {
@@ -49,9 +49,8 @@ function harness(entry, parsers = { 'variant-devanagari': desc, 'variant-source'
         return elements.get(id);
       },
     },
-    require: () => elanText.exports,
+    require: name => name === './confirmDelete' ? { confirmChange } : elanText.exports,
     console: { log() {} },
-    confirm: () => true,
     alert: message => alerts.push(message),
     setTimeout() {}, clearTimeout() {},
   };
@@ -71,6 +70,11 @@ function harness(entry, parsers = { 'variant-devanagari': desc, 'variant-source'
   };
   return {
     add: () => elements.get('addVariantBtn').onclick(),
+    undo: () => elements.get('undoEntryBtn').onclick(),
+    redo: () => elements.get('redoEntryBtn').onclick(),
+    undoButton: elements.get('undoEntryBtn'),
+    redoButton: elements.get('redoEntryBtn'),
+    revertButton: elements.get("discardChangesBtn"),
     discard: () => elements.get('discardChangesBtn').onclick(),
     row: (index = 0, field = 'variant') => readRow(index, field),
     reload: () => editor.load(entry),
@@ -157,6 +161,7 @@ test('saving waits for a draft spelling even when a different entry is selected'
         async invoke(command, args) {
           commands.push(command);
           if (command === 'build_xml_command') return JSON.stringify(args.data);
+          if (command === 'save_file_command') return { status: 'saved', version: 'updated' };
         },
       };
       return {};
@@ -179,12 +184,12 @@ test('saving waits for a draft spelling even when a different entry is selected'
   assert.deepEqual(commands.slice(0, 2), ['build_xml_command', 'save_file_command']);
 });
 
-test('discarding an entry draft clears the pending save check', () => {
+test('discarding an entry draft clears the pending save check', async () => {
   const entry = { variant: [''] };
   const app = harness(entry);
   app.row().metadata[0].input('युलि');
   app.reload();
-  app.discard();
+  await app.discard();
   assert.equal(app.row().metadata[0].value, '');
   assert.equal(app.editor.findEntryWithMetadataDraft(), undefined);
   assert.equal(entry.field, undefined);
@@ -319,4 +324,154 @@ test('native examples keep translations and references with their own sense and 
   assert.deepEqual(structuredClone(entry.sense[0].example[0].translation), [{ $: { lang: 'en' }, _: 'revised' }]);
   group(1, 0).children[3].onclick();
   assert.equal(entry.sense[1].example, undefined);
+});
+
+test('Revert survives selection changes and only restores the chosen entry', async () => {
+  const entry = { variant: ['first'] };
+  const other = { variant: ['second'] };
+  const app = harness(entry);
+  app.row().form.input('one');
+  app.select(other);
+  app.row().form.input('two');
+  app.reload();
+  assert.equal(app.revertButton.disabled, false);
+  await app.discard();
+  assert.equal(app.row().form.value, 'first');
+  assert.equal(app.revertButton.disabled, true);
+  assert.equal(other.variant[0], 'two');
+  assert.equal(app.editor.hasEntryChanges(), true);
+  app.select(other);
+  await app.discard();
+  assert.equal(app.editor.hasEntryChanges(), false);
+});
+
+test('Cancel and a delayed confirmation after switching entries leave edits intact', async () => {
+  let decide;
+  const entry = { variant: ['original'] };
+  const app = harness(entry, undefined, () => new Promise(resolve => { decide = resolve; }));
+  app.row().form.input('edited');
+  const cancel = app.discard();
+  decide(false);
+  await cancel;
+  assert.equal(app.row().form.value, 'edited');
+  const pending = app.discard();
+  const other = { variant: ['other'] };
+  app.select(other);
+  decide(true);
+  await pending;
+  assert.equal(entry.variant[0], 'edited');
+  assert.equal(app.row().form.value, 'other');
+});
+
+test('Revert returns to the last successful save even with edits during save', async () => {
+  const app = harness({ variant: ['initial'] });
+  app.row().form.input('saved');
+  const finish = app.editor.prepareSave();
+  app.row().form.input('later');
+  finish();
+  assert.equal(app.revertButton.disabled, false);
+  await app.discard();
+  assert.equal(app.row().form.value, 'saved');
+  app.row().form.input('next');
+  app.editor.prepareSave()();
+  assert.equal(app.revertButton.disabled, true);
+});
+
+test('Undo and Redo preserve drafts separately from XML and restore structural steps', () => {
+  const entry = {};
+  const app = harness(entry);
+  app.add();
+  app.row().metadata[0].input('युलि');
+  app.row().form.input('yuli');
+  assert.deepEqual(structuredClone(entry.field), [devanagari('[yuli: युलि]')]);
+  app.undo();
+  assert.equal(entry.field, undefined);
+  assert.equal(app.editor.findEntryWithMetadataDraft(), entry);
+  assert.equal(app.row().metadata[0].value, 'युलि');
+  app.undo();
+  assert.equal(app.editor.findEntryWithMetadataDraft(), undefined);
+  assert.equal(app.row().metadata[0].value, '');
+  app.undo();
+  assert.deepEqual(entry, {});
+  assert.equal(app.undoButton.disabled, true);
+  assert.equal(app.editor.hasEntryChanges(), false);
+  app.redo();
+  app.redo();
+  assert.equal(app.editor.findEntryWithMetadataDraft(), entry);
+  app.redo();
+  assert.equal(app.editor.findEntryWithMetadataDraft(), undefined);
+  assert.deepEqual(structuredClone(entry.field), [devanagari('[yuli: युलि]')]);
+  assert.equal(app.redoButton.disabled, true);
+});
+
+test('histories are independent across entries and a new edit replaces only its own redo branch', () => {
+  const a = { variant: ['a'] };
+  const b = { variant: ['b'] };
+  const app = harness(a);
+  app.row().form.input('edited a');
+  app.undo();
+  app.select(b);
+  assert.equal(app.redoButton.disabled, true);
+  app.row().form.input('edited b');
+  app.undo();
+  app.row().form.input('replacement');
+  assert.equal(app.redoButton.disabled, true);
+  app.reload();
+  app.redo();
+  assert.equal(a.variant[0], 'edited a');
+  assert.equal(b.variant[0], 'replacement');
+  app.undo();
+  assert.equal(app.editor.hasEntryChanges(), true);
+  app.select(b);
+  app.undo();
+  assert.equal(app.editor.hasEntryChanges(), false);
+});
+
+test('successful save cuts off older steps while edits made during the write remain undoable', () => {
+  const app = harness({ variant: ['original'] });
+  app.row().form.input('saved');
+  const finish = app.editor.prepareSave();
+  app.add();
+  app.row(1).form.input('new');
+  finish();
+  app.undo();
+  assert.equal(app.row(1).form.value, '');
+  app.undo();
+  assert.equal(app.row().form.value, 'saved');
+  assert.equal(app.undoButton.disabled, true);
+  assert.equal(app.editor.hasEntryChanges(), false);
+  app.redo();
+  app.editor.prepareSave()();
+  assert.equal(app.undoButton.disabled, true);
+  assert.equal(app.redoButton.disabled, true);
+});
+
+test('typing the original spelling restores its timestamp without adding empty fields', () => {
+  const entry = { $: { id: 'e', dateModified: 'old' }, variant: ['original'] };
+  const before = structuredClone(entry);
+  const app = harness(entry);
+  app.row().form.input('changed');
+  app.row().form.input('original');
+  assert.deepEqual(entry, before);
+  assert.equal(app.editor.hasEntryChanges(), false);
+  app.undo();
+  assert.equal(app.row().form.value, 'changed');
+  app.redo();
+  assert.equal(app.editor.hasEntryChanges(), false);
+});
+
+test('local recovery preserves draft metadata and still blocks XML save until a spelling is supplied', () => {
+  const entry = { variant: [''] };
+  const original = harness(entry);
+  original.row().metadata[0].input('युलि');
+  const saved = JSON.parse(JSON.stringify({ entry, ...original.editor.recoveryData() }));
+  assert.equal(saved.entry.field, undefined);
+  const restored = harness(saved.entry);
+  restored.editor.restoreDrafts([saved.entry], saved.drafts);
+  restored.reload();
+  assert.equal(restored.row().metadata[0].value, 'युलि');
+  assert.equal(restored.editor.findEntryWithMetadataDraft(), saved.entry);
+  restored.row().form.input('yuli');
+  assert.equal(restored.editor.findEntryWithMetadataDraft(), undefined);
+  assert.deepEqual(structuredClone(saved.entry.field), [devanagari('[yuli: युलि]')]);
 });
