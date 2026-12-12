@@ -20,6 +20,9 @@ export interface LexiconSense {
 }
 
 interface ColumnDefinition {
+  scope: "entry" | "sense";
+  fieldName?: string;
+  exampleChild?: boolean;
   id: string;
   label: string;
   className?: string;
@@ -53,6 +56,7 @@ const DEFAULT_COLUMNS = [
 const COLUMN_DEFINITIONS: ColumnDefinition[] = [
   {
     id: "lexical-unit",
+    scope: "entry",
     label: "Lexical Unit",
     className: "col-lexical-unit",
     getValues(entry) {
@@ -62,6 +66,7 @@ const COLUMN_DEFINITIONS: ColumnDefinition[] = [
   },
   {
     id: "variants",
+    scope: "entry",
     label: "Variants",
     className: "col-variants",
     getValues(entry) {
@@ -71,6 +76,7 @@ const COLUMN_DEFINITIONS: ColumnDefinition[] = [
   },
   {
     id: "morph-type",
+    scope: "entry",
     label: "Morph Type",
     className: "col-morph-type",
     getValues(entry) {
@@ -80,6 +86,7 @@ const COLUMN_DEFINITIONS: ColumnDefinition[] = [
   },
   {
     id: "grammatical-category",
+    scope: "sense",
     label: "Grammatical Category",
     className: "col-grammatical-category",
     getValues(entry) {
@@ -94,6 +101,7 @@ const COLUMN_DEFINITIONS: ColumnDefinition[] = [
   },
   {
     id: "gloss",
+    scope: "sense",
     label: "Gloss",
     className: "col-gloss",
     getValues(entry) {
@@ -123,7 +131,7 @@ export function discoverColumns(lexicon: any) {
       if (scope === "sense" && key === "example") {
         for (const child of ["text", "translation"]) {
           const id = "sense:example:" + child;
-          columnMap.set(id, { id, label: child === "text" ? "Example text" : "Example translations",
+          columnMap.set(id, { id, scope, exampleChild: true, label: child === "text" ? "Example text" : "Example translations",
             getValues: entry => toArray(entry.sense).flatMap(sense =>
               toArray(sense.example).flatMap(example => getElanTextValues(example?.[child]))) });
         }
@@ -131,7 +139,7 @@ export function discoverColumns(lexicon: any) {
       }
       const name = key.match(/^field \[name=(.*)\]$/)?.[1];
       const id = scope + ":" + key;
-      columnMap.set(id, { id, label: (scope === "entry" ? "Entry · " : "Sense · ") + (name || key),
+      columnMap.set(id, { id, scope, fieldName: name || key, label: (scope === "entry" ? "Entry · " : "Sense · ") + (name || key),
         getValues(entry) {
           const nodes = scope === "entry" ? [entry] : toArray(entry.sense);
           return nodes.flatMap(node => {
@@ -267,6 +275,9 @@ export function getAvailableColumns() {
   return Array.from(columnMap.values()).map((def) => ({
     id: def.id,
     label: def.label,
+    scope: def.scope,
+    fieldName: def.fieldName,
+    exampleChild: def.exampleChild,
     defaultSelected: DEFAULT_COLUMNS.includes(def.id),
   }));
 }

@@ -206,6 +206,16 @@ function getAttachedMetadataDescriptors(structuralField: string) {
   );
 }
 
+export function getFieldAttachments() {
+  const parents = new Map<string, { parent: string; label: string }>();
+  for (const parent of ["variant", "phonetic"]) {
+    for (const [name, desc] of getAttachedMetadataDescriptors(parent)) {
+      parents.set(name, { parent, label: desc.valueLabel || name });
+    }
+  }
+  return parents;
+}
+
 function readAttachedMetadata(entry: LexiconEntry, name: string, desc: KeyedListDescriptor) {
   const field = resolveDeclaredElanField(entry, { name });
   const values = field.customName

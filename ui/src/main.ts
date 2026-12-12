@@ -365,7 +365,7 @@ function init() {
     if (displayOptionsBtn)
         displayOptionsBtn.addEventListener("click", () => {
             LexiconTable.discoverColumns(currentLexicon);
-            DisplayOptions.show();
+            DisplayOptions.show(EntryEditor.getFieldAttachments());
         });
     if (addEntryBtn) addEntryBtn.addEventListener("click", handleNewEntry);
     if (removeEntryBtn) removeEntryBtn.addEventListener("click", handleRemoveEntry);

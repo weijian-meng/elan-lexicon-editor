@@ -1013,63 +1013,122 @@ textarea,
   display: block;
 }
 
-.display-options-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: var(--space-sm);
-  margin-top: var(--space-sm);
+/* Keep the tabs stationary when a short panel replaces the column tree. */
+#displayOptionsDialog {
+  align-items: flex-start;
+  padding-block: max(5vh, 25vh - 142px) 5vh;
 }
-
-.display-options-list label,
-.display-options-toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  color: var(--app-text);
-  font-weight: var(--weight-normal);
-}
-
-.display-options-list label {
-  min-height: var(--control-sm);
-  padding: var(--space-sm);
-  border: 1px solid var(--app-border);
-  border-radius: var(--radius-md);
+#displayOptionsDialog .dialog { max-height: 100%; }
+#displayOptionsDialog .dialog-footer .button:not(:last-child) {
   background: var(--app-surface);
-}
-
-.display-options-list label:hover {
   border-color: var(--app-border-strong);
+  color: var(--app-text);
+}
+#displayOptionsDialog .dialog-footer .button:not(:last-child):hover {
   background: var(--app-surface-hover);
 }
 
-.display-options-list input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  flex: 0 0 auto;
-  accent-color: var(--app-accent);
+#displayColumnsSection.active {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.display-options-list label span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.columns-heading, .column-row, .column-row label {
+  display: flex;
+  align-items: center;
+}
+
+.columns-heading {
+  justify-content: space-between;
+  margin: var(--space-lg) 0 var(--space-sm);
   font-size: var(--text-sm);
 }
 
-.display-options-toggle input[type="checkbox"] {
+.display-hint, .column-count, #displayColumnCount {
+  font-size: var(--text-xs);
+  color: var(--app-text-muted);
+  font-weight: var(--weight-normal);
+}
+
+.display-hint { margin: var(--space-sm) 0 0; }
+
+.display-options-list {
+  overflow-y: auto;
+  max-height: 49vh;
+  overscroll-behavior: contain;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-md);
+  padding: 4px 8px;
+}
+
+.column-row {
+  min-height: 32px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+.column-row:hover, .column-row:focus-within { background: var(--app-surface-hover); }
+.column-row label, .display-options-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  cursor: pointer;
+  font-size: var(--text-sm);
+}
+
+.column-row label {
+  flex: 1;
+  min-height: 32px;
+  padding-right: 8px;
+  overflow-wrap: anywhere;
+}
+.column-count { margin-left: auto; white-space: nowrap; }
+.column-row input, .display-options-toggle input {
   width: 16px;
   height: 16px;
   margin: 0;
-  flex: 0 0 auto;
+  flex: none;
   accent-color: var(--app-accent);
 }
-
-.display-options-toggle .hint {
-  color: var(--app-text-muted);
-  font-size: var(--text-xs);
+.column-row button {
+  width: 26px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
+.column-row button::before {
+  content: "";
+  display: block;
+  width: 6px;
+  height: 6px;
+  margin: auto;
+  border: solid var(--app-text-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.column-row button[aria-expanded="true"]::before { transform: rotate(45deg); }
+.column-row label:first-child { margin-left: 26px; }
+.column-row button + label { font-weight: var(--weight-semibold); }
+.display-options-list > .column-node > .column-row { color: var(--app-accent); }
+.column-children { margin-left: 13px; }
+.column-children > .column-node {
+  position: relative;
+  padding-left: 8px;
+  border-left: 1px solid var(--app-border-strong);
+}
+.column-children > .column-node::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto -1px;
+  height: 16px;
+  width: 10px;
+  border-left: 1px solid var(--app-border-strong);
+  border-bottom: 1px solid var(--app-border-strong);
+}
+.column-children > .column-node:last-child { border-left-color: transparent; }
+.column-children > .column-node:has(> .column-row > label:first-child)::before { width: 27px; }
 
 .display-options-error {
   margin-top: var(--space-sm);

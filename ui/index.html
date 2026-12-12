@@ -287,20 +287,34 @@
                 <h2>Display Options</h2>
             </div>
             <div class="config-tabs">
-                <button class="config-tab active" data-tab="displayColumns">Columns</button>
-                <button class="config-tab" data-tab="displayEntries">Entries</button>
+                <button class="config-tab active" data-tab="displayColumns">Table</button>
+                <button class="config-tab" data-tab="displayEntries">Entry Editor</button>
+                <button class="config-tab" data-tab="displayGeneral">General</button>
             </div>
             <div id="displayColumnsSection" class="config-section active">
-                <div class="form-group">
-                    <label>Select the fields to show in the table</label>
-                    <div id="displayColumnsList" class="display-options-list">
-                        <!-- Column checkboxes populated dynamically -->
-                    </div>
-                    <div id="displayColumnsError" class="display-options-error" style="display: none;">Select at least
-                        one field.</div>
+                <label class="display-options-toggle">
+                    <input type="checkbox" id="displayExpandToggle" />
+                    Show each value on its own line
+                </label>
+                <div class="columns-heading">
+                    <strong>Visible columns</strong>
+                    <span id="displayColumnCount"></span>
                 </div>
+                <div id="displayColumnsError" role="alert" class="display-options-error" style="display: none;">Select at least one column.</div>
+                <div id="displayColumnsList" class="display-options-list"></div>
             </div>
             <div id="displayEntriesSection" class="config-section">
+                <div class="form-group">
+                    <label for="displayEditorView">Entry editor view</label>
+                    <select id="displayEditorView">
+                        <option value="legacy">Cards (legacy)</option>
+                        <option value="tree">Tree</option>
+                        <option value="hybrid">Cards with tree lines</option>
+                    </select>
+                </div>
+                <p class="display-hint" id="editorViewHint"></p>
+            </div>
+            <div id="displayGeneralSection" class="config-section">
                 <div class="form-group">
                     <label for="displayTextSize">Lexicon text size</label>
                     <select id="displayTextSize">
@@ -310,21 +324,7 @@
                         <option value="150">150%</option>
                     </select>
                 </div>
-                <div class="form-group">
-                    <label for="displayEditorView">Entry editor view</label>
-                    <select id="displayEditorView">
-                        <option value="legacy">Cards (legacy)</option>
-                        <option value="tree">Tree</option>
-                        <option value="hybrid">Cards with tree lines</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label for="displayExpandToggle">Expand multi-value cells</label>
-                    <div class="display-options-toggle">
-                        <input type="checkbox" id="displayExpandToggle" />
-                        <span class="hint">Show each value on its own line.</span>
-                    </div>
-                </div>
+                <p class="display-hint">Applies to lexicon text in the table, entry editor and Review Changes.</p>
             </div>
             <div class="dialog-footer">
                 <button class="button" id="displayOptionsCancelBtn">Cancel</button>
