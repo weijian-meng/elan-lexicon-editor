@@ -34,6 +34,12 @@ this file when opening the lexicon; reopen the lexicon after changing it.
 Applying Display Options saves the visible columns and expanded-cell setting in
 the same file under `table`. Lexicons in the same folder share these preferences.
 
+In **Display Options → Entries**, choose **Cards (legacy)** for the original
+layout, **Tree** for a continuous outline, or **Cards with tree lines** for
+separate entry and sense cards with connectors for nested fields. The editor
+layout and lexicon text size are saved locally and apply across lexicons.
+New installations use Cards (legacy).
+
 ## Prerequisites
 
 - Node.js 18+ (tested with Node 20)

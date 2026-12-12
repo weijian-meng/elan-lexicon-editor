@@ -16,6 +16,7 @@ import { disableAutomaticTextChanges } from "./textInput";
 // Styles
 import "./assets/design-tokens.css";
 import "./assets/styles.css";
+import "./assets/entry-views.css";
 import "./assets/diff-styles.css";
 
 // State

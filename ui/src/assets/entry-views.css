@@ -1,0 +1,226 @@
+/* Share the live form between layouts, including validation and unsaved drafts. */
+#entryToggle, .outline-caption, .sense-body[hidden] { display: none; }
+:root:not([data-editor-view]) #entryDetails { display: flex; flex-direction: column; }
+:root:not([data-editor-view]) .entry-block { display: contents; }
+:root:not([data-editor-view]) .metadata-details { order: 1; }
+
+[data-editor-view] #entryForm { container-type: inline-size; }
+[data-editor-view] #entryDetails {
+  --step: 15px;
+  --label: min(29cqi, 106px);
+  --line: 1px solid var(--app-border-strong);
+  --row: max(30px, calc(24px * var(--lexicon-text-scale)));
+  --columns: var(--label) minmax(0, 1fr);
+  color: var(--app-text);
+  font-size: var(--text-sm);
+
+  & .entry-block > .section-label, & .senses-section > .section-header .section-label,
+  & .section-empty-hint, & legend > span, & .button:disabled,
+  & .entry-custom-fields:not(:has(> *)) { display: none; }
+
+  & #entryToggle, & .outline-caption, & .sense-header, & .sense-badge {
+    background: transparent;
+    border: none;
+    padding: 0;
+    text-align: left;
+    font: inherit;
+    font-weight: 650;
+    color: var(--app-accent);
+  }
+  & #entryToggle, & .sense-header, & .outline-caption {
+    display: flex;
+    min-height: var(--row);
+    align-items: center;
+    cursor: pointer;
+    gap: 5px;
+  }
+  & .sense-header { justify-content: start; }
+  & .sense-actions { margin-left: auto; }
+  & :is(#entryToggle, .sense-header, button.outline-caption)::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: none;
+    margin: 0 4px 3px 2px;
+    border: solid var(--app-text-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  & [aria-expanded="false"]::before { transform: rotate(-45deg); margin-bottom: 0; }
+  & #entryToggle[aria-expanded="false"] ~ *,
+  & .multi-field-input-row:has([aria-expanded="false"]) + .metadata-inline-container,
+  & legend:has([aria-expanded="false"]) ~ * { display: none; }
+
+  & :is(.entry-core-grid, .entry-custom-fields, .sense-body:not([hidden]), .metadata-grid) {
+    display: block;
+    margin: 0;
+    padding: 0;
+  }
+  & :is(.form-group, .metadata-row, .multi-field-input-row, fieldset > label) {
+    display: grid;
+    grid-template-columns: var(--columns);
+    align-items: center;
+    gap: 0;
+    min-height: var(--row);
+    overflow-wrap: anywhere;
+  }
+  & :has(> .multi-field-input-row) { display: block; }
+  & .multi-field-input-row {
+    grid-template-columns: var(--columns) auto;
+    padding-right: 24px;
+    align-items: start;
+    & .button { margin-top: calc((var(--row) - 24px) / 2); }
+  }
+  & fieldset > label { align-items: baseline; }
+
+  & .outline-caption { order: -1; }
+  & :is(label, .section-label, .outline-caption, summary) {
+    font-size: var(--text-xs);
+    color: var(--palette-neutral-600);
+    text-transform: none;
+    letter-spacing: normal;
+    font-weight: 550;
+  }
+  & span.outline-caption { cursor: default; }
+  & :is(button.outline-caption, legend .outline-caption) { color: var(--app-text); }
+  & :is(input[type="text"], textarea) {
+    min-width: 0;
+    min-height: var(--row);
+    padding: 2px 4px;
+    background: transparent;
+    border-color: transparent;
+  }
+  & textarea {
+    font-weight: normal;
+    field-sizing: content;
+    max-height: 12em;
+    resize: none;
+  }
+  @supports not (field-sizing: content) {
+    & textarea { height: 3.5em; resize: vertical; }
+  }
+  & :is(input, textarea):disabled { color: var(--app-text-muted); font-size: var(--text-xs); }
+  & :is(input, textarea):placeholder-shown:not(:focus) {
+    border-bottom-color: var(--app-border);
+    border-radius: 0;
+  }
+  & :is(input, textarea):enabled:hover { background: var(--app-surface-hover); }
+  & :is(input, textarea):focus { border-color: var(--app-accent); background: var(--app-surface); }
+  & :is(.section-header, .metadata-details summary) { min-height: var(--row); padding: 0; }
+  & summary { line-height: var(--row); cursor: pointer; }
+  & :is(.metadata-details, .custom-field-group, .field-group-details, fieldset, legend,
+        .sense-body > div:has(> .section-header), .entry-block > div:has(> .section-header)) {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+    gap: 0;
+  }
+  & :has(> .section-header) { position: relative; }
+  & .section-header:has(+ div > :first-child > .multi-field-input-row, + fieldset) {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    & .section-label { display: none; }
+  }
+  & .button {
+    min-height: 24px;
+    min-width: 24px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--app-accent);
+    box-shadow: none;
+    font-size: 0;
+  }
+  & .button::before { content: "+"; font-size: 17px; }
+  & .button.danger { color: var(--app-text-muted); opacity: .55; }
+  & .button.danger:is(:hover, :focus-visible), & :focus-within > .button.danger { opacity: 1; }
+  & .button.danger::before { content: "×"; }
+  & .button:hover { background: var(--app-accent-subtle); }
+  & .button.danger:hover { background: var(--app-error-bg); color: var(--app-error); }
+  & fieldset > .button { position: absolute; right: 24px; top: calc(-1 * var(--row)); }
+  & fieldset { position: relative; display: block; }
+  & .senses-section { gap: 0; }
+  & .senses-section > .section-header {
+    order: 1;
+    justify-content: start;
+    & .button { font-size: var(--text-xs); gap: 5px; }
+  }
+  & .metadata-inline-container, & #sensesContainer { margin: 0; gap: 0; }
+  & .parser-field-wrapper { overflow-x: auto; }
+}
+
+/* Branch rails end at the midpoint of the last child's first line. */
+[data-editor-view] #entryDetails :is(.metadata-inline-container > *, fieldset > label,
+  .translation-section, .field-group-details > .form-group),
+[data-editor-view="tree"] #entryDetails :is(.entry-core-grid > *, .entry-block > div:has(> .section-header),
+  .entry-custom-fields > *, .metadata-details, .sense-section, .sense-body > *) {
+  position: relative;
+  margin-left: 6px;
+  padding-left: var(--step);
+  border-left: var(--line);
+  &::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: calc(var(--row) / 2);
+    width: calc(var(--step) - 4px);
+    border-top: var(--line);
+  }
+}
+[data-editor-view="tree"] #entryDetails :is(.sense-body, #sensesContainer) > :last-child,
+[data-editor-view] #entryDetails :is(.metadata-inline-container, .field-group-details) > :last-child,
+[data-editor-view] #entryDetails fieldset > .translation-section {
+  border-left-color: transparent;
+  &::before { border-left: var(--line); left: -1px; top: 0; height: calc(var(--row) / 2); border-top: 0; border-bottom: var(--line); }
+}
+
+[data-editor-view="tree"] #entryDetails,
+[data-editor-view="hybrid"] #entryDetails :is(.entry-block, .sense-section) {
+  padding: 8px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--radius-md);
+  background: var(--app-surface);
+}
+[data-editor-view="tree"] #entryDetails {
+  & .sense-section { overflow: visible; margin-block: 0; border-radius: 0; border-block: none; border-right: none; }
+  &:has(#entryToggle[aria-expanded="false"]) .senses-section { display: none; }
+}
+[data-editor-view="hybrid"] #entryDetails .sense-section { margin-top: 10px; }
+
+:root:not([data-editor-view]) .multi-field-input-row textarea {
+  min-height: var(--control-sm);
+  resize: none;
+  white-space: pre;
+  overflow: auto;
+}
+
+@container (max-width: 340px) {
+  [data-editor-view] #entryDetails {
+    --step: 11px;
+    & .multi-field-input-row:has(textarea) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      & textarea { grid-column: 1 / -1; grid-row: 2; }
+      padding-right: 0;
+      & .button { grid-column: 2; grid-row: 1; margin-right: 24px; }
+    }
+    & .example-section fieldset > label { grid-template-columns: 1fr; line-height: var(--row); }
+  }
+}
+
+/* Repeat the connector on subsequent values of the same field. */
+[data-editor-view="tree"] #entryDetails :is(.entry-block, .sense-body) > div > div > :not(:first-child) > .multi-field-input-row,
+[data-editor-view="tree"] #entryDetails fieldset:not(:first-of-type) {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    top: calc(var(--row) / 2);
+    left: calc(-1 * var(--step));
+    width: calc(var(--step) - 4px);
+    border-top: var(--line);
+  }
+}

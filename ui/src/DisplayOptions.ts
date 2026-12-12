@@ -2,6 +2,17 @@
 
 import * as LexiconTable from "./LexiconTable";
 
+const EDITOR_VIEW_KEY = "entryEditorView";
+const DEFAULT_EDITOR_VIEW = "legacy";
+let editorViewEl: HTMLSelectElement | null = null;
+
+function applyEditorView(value: string) {
+  const root = document.documentElement;
+  if (value === "tree" || value === "hybrid") root.dataset.editorView = value;
+  else delete root.dataset.editorView;
+  document.getElementById("entryToggle")?.setAttribute("aria-expanded", "true");
+}
+
 const TEXT_SIZE_KEY = "lexiconTextSize";
 const DEFAULT_TEXT_SIZE = "100";
 let textSize = DEFAULT_TEXT_SIZE;
@@ -35,6 +46,7 @@ export function init(options?: DisplayOptionsConfig) {
   expandToggleEl = document.getElementById(
     "displayExpandToggle"
   ) as HTMLInputElement;
+  editorViewEl = document.querySelector<HTMLSelectElement>("#displayEditorView");
   textSizeEl = document.querySelector<HTMLSelectElement>("#displayTextSize");
   cancelBtn = document.getElementById("displayOptionsCancelBtn");
   applyBtn = document.getElementById("displayOptionsApplyBtn");
@@ -57,6 +69,7 @@ export function init(options?: DisplayOptionsConfig) {
     options && typeof options.onApply === "function" ? options.onApply : null;
 
   try {
+    applyEditorView(localStorage.getItem(EDITOR_VIEW_KEY) || DEFAULT_EDITOR_VIEW);
     const savedSize = localStorage.getItem(TEXT_SIZE_KEY);
     if (savedSize && Array.from(textSizeEl.options).some(option => option.value === savedSize)) {
       applyTextSize(savedSize);
@@ -92,6 +105,7 @@ export function show() {
 
   renderColumns();
   syncFromCurrentConfig();
+  if (editorViewEl) editorViewEl.value = document.documentElement.dataset.editorView || DEFAULT_EDITOR_VIEW;
   if (textSizeEl) textSizeEl.value = textSize;
   activateTab("displayColumns");
   if (errorEl) errorEl.style.display = "none";
@@ -134,6 +148,16 @@ function handleApply() {
   if (errorEl) errorEl.style.display = "none";
 
   const expand = !!(expandToggleEl && expandToggleEl.checked);
+  const nextView = editorViewEl?.value || DEFAULT_EDITOR_VIEW;
+  if (nextView !== (document.documentElement.dataset.editorView || DEFAULT_EDITOR_VIEW)) {
+    applyEditorView(nextView);
+    try {
+      if (nextView === DEFAULT_EDITOR_VIEW) localStorage.removeItem(EDITOR_VIEW_KEY);
+      else localStorage.setItem(EDITOR_VIEW_KEY, nextView);
+    } catch (error) {
+      console.warn("Could not save entry editor view.", error);
+    }
+  }
   const nextTextSize = textSizeEl?.value || DEFAULT_TEXT_SIZE;
   if (nextTextSize !== textSize) {
     applyTextSize(nextTextSize);
@@ -160,6 +184,7 @@ function handleApply() {
 }
 
 function handleRestoreDefaults() {
+  if (editorViewEl) editorViewEl.value = DEFAULT_EDITOR_VIEW;
   if (textSizeEl) textSizeEl.value = DEFAULT_TEXT_SIZE;
 
   const available = getAvailableColumns();
