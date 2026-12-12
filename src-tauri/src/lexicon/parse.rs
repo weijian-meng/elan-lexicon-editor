@@ -6,6 +6,15 @@ use std::collections::HashSet;
 use super::model::{XmlError, ATTR_PREFIX, FORCED_LISTS, TEXT_KEY};
 
 pub fn parse_xml(xml_content: &str) -> Result<Value, XmlError> {
+    // Normalize physical XML line endings before decoding character references.
+    // A Windows CRLF is one newline, while an explicit &#13; remains a CR.
+    let normalized;
+    let xml_content = if xml_content.contains('\r') {
+        normalized = xml_content.replace("\r\n", "\n").replace('\r', "\n");
+        &normalized
+    } else {
+        xml_content
+    };
     let mut reader = Reader::from_str(xml_content);
     reader.trim_text(false);
     reader.expand_empty_elements(true);
